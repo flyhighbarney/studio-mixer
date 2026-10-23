@@ -1,0 +1,34 @@
+# Exclude everything
+/*
+
+# Except for default project files
+!/.github
+!/build-aux
+!/cmake
+!/data
+!/docs
+!/src
+!/installer
+/installer/output/
+/installer/work/
+!LICENSE-GPL-3.0.txt
+# dsp-render: the console's devices offline, for audio-lab (build it outside the repo)
+!/tools
+/tools/**/build*/
+!.clang-format
+!.gersemirc
+!.gitignore
+!buildspec.json
+!CMakeLists.txt
+!CMakePresets.json
+!LICENSE
+!README.md
+
+# Exclude lock files
+*.lock.json
+
+# Exclude macOS legacy resource forks
+.DS_Store
+
+# Exclude CMake build number cache
+/cmake/.CMakeBuildNumber
