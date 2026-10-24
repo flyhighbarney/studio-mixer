@@ -53,6 +53,7 @@ public:
 	/* VST only: the plug-in's own window. */
 	void openInterface(QWidget *parent) override;
 	QString note() const override;
+	QString presetIdentity() const override;
 
 	/* OBS audio filter types the console can host, as (id, name), VST first. */
 	static std::vector<std::pair<std::string, QString>> available();

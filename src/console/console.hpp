@@ -160,6 +160,27 @@ public:
 	   (faders, knobs, on/off) within 30 s. */
 	void touched(bool structural = false);
 
+	/* Saving and loading, shared by the scene collection and the presets, so
+	   the two never differ: one effect, a strip's rack, the whole desk. */
+	static obs_data_t *saveDevice(dsp::Device &device, bool withOn = true);
+	static obs_data_array_t *saveRack(const Strip &strip);
+	/* The desk as the collection holds it; null while the console isn't running. */
+	obs_data_t *saveDesk() const;
+	/* Null when the type isn't known here (a plug-in that isn't installed). */
+	std::shared_ptr<dsp::Device> loadDevice(obs_data_t *data, const Strip *strip, bool withOn = true) const;
+
+	/* Presets. Each is one change of the desk; false (and why) when refused,
+	   with nothing changed. */
+	/* The effect at `position` takes the preset's values (same type only). */
+	bool applyEffect(Strip *strip, int position, obs_data_t *device, QString *why);
+	/* The strip's rack becomes the preset's; types not known here are skipped
+	   and named in `skipped`. */
+	bool applyRack(Strip *strip, obs_data_array_t *devices, QStringList *skipped, QString *why);
+	/* The whole desk becomes the preset's. The outs keep their OBS sources
+	   (filters, volume, tracks, monitoring) by position; extra outs are made,
+	   outs beyond the preset's are removed. */
+	bool applyDesk(obs_data_t *desk, QString *why);
+
 	/* Outs use OBS's own volume and mute, so the console and OBS's mixer agree. */
 	float outVolumeDb(const Strip *out) const;
 	void setOutVolumeDb(Strip *out, float db);
@@ -234,6 +255,7 @@ private:
 	std::shared_ptr<SourceRef> createInputSource(const Input &input, const QString &name);
 	std::shared_ptr<SourceRef> findOrCreateOut(const QString &id, const QString &name);
 	QString newId(const char *prefix) const;
+	static obs_data_t *saveStrip(const Strip &strip);
 
 	std::vector<std::unique_ptr<Strip>> tracks_, returns_, outs_;
 	obs_source_t *engine_ = nullptr;

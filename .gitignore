@@ -15,6 +15,8 @@
 # dsp-render: the console's devices offline, for audio-lab (build it outside the repo)
 !/tools
 /tools/**/build*/
+# Bug tests: tests/run-tests.ps1
+!/tests
 !.clang-format
 !.gersemirc
 !.gitignore

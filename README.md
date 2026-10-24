@@ -32,6 +32,29 @@ A DAW-style mixing console for OBS Studio, shown in OBS as the **Sound Desk**. E
   - it tells you when OBS already records the interface (it would go out twice), with a button to mute it in OBS.
 - Open it from **Tools → Studio Mixer (Sound Desk)**, **Docks → Sound Desk**, or the **Sound desk** button of [Church Studio UI](https://github.com/flyhighbarney/church-studio-ui).
 
+## Presets
+
+Three kinds, each with a **Presets** menu: pick a saved preset to load it, **Save as preset…**, **Remove**, **Open presets folder**.
+
+| Preset | Where | Saves | Loading it |
+|---|---|---|---|
+| **Effect** | an effect's window (top right), or right-click an effect in the rack | that effect's settings, including a plug-in's own state | changes that effect's values; only presets of the same effect are offered |
+| **Effects rack** | the rack's heading (**Effects · Track 1**) | every effect on the strip, in order, with on/off | replaces the strip's effects (it asks first) |
+| **Desk** | the Sound Desk toolbar, **Desk presets** | the whole desk: tracks, returns and outs, names, colours, inputs, faders, pan, sends, routing, every rack | replaces the whole desk (it asks first). The outs stay the same sources in OBS's Audio Mixer, so their OBS filters, volume, tracks and monitoring are kept. The sound stops for a moment, so load it between services. |
+
+Presets are JSON files in OBS's settings folder, so they survive reinstalls and uninstalls:
+
+```
+%APPDATA%\obs-studio\plugin_config\studio-mixer\presets\
+    effects\<effect>\<name>.json    racks\<name>.json    desks\<name>.json
+```
+
+To use them on another PC, copy the files into the same folders there. A desk preset keeps its inputs. An input that isn't on the other PC shows as not connected until you pick another. Interface inputs (**In 1**, **In 2**…) use whichever interface Audio settings has. Effects that aren't installed there (a VST plug-in, say) are left out, and the message names them.
+
+**Remote control:** obs-websocket requests to the vendor `studio-mixer` (`GetDesk`, `SetDesk`, `SavePreset`, `LoadPreset`, `ListPresets`, `RemovePreset`, `SetParam`). Stream Deck and similar tools can load presets this way. `tests/run-tests.ps1` uses them to test the plugin.
+
+## First start and ASIO
+
 On first start the console picks the interface it finds (the first recording device with more than two inputs, Windows shared) and makes a track for each input. If OBS already records that interface (often Mic/Aux), it doesn't make the tracks. The status line says why.
 
 **ASIO notes:**
@@ -44,7 +67,7 @@ On first start the console picks the interface it finds (the first recording dev
 
 ## Install
 
-1. You need OBS Studio 31.1 or newer from [obsproject.com](https://obsproject.com). It's tested on 32.2.2.
+1. You need OBS Studio 31.1 or newer, from [obsproject.com](https://obsproject.com) or Steam. It's tested on 32.2.2.
 2. Close OBS.
 3. Download `ChurchStudioMixingConsole-Setup-<version>.exe` from [Releases](https://github.com/flyhighbarney/church-studio-mixing-console/releases) and run it. Windows asks for admin rights, because the plugin goes to `C:\ProgramData\obs-studio\plugins\studio-mixer`.
 4. Start OBS and open the Sound Desk.
@@ -64,6 +87,16 @@ cmake --build --preset windows-x64 --config Release
 ```
 
 To make the installer (needs Inno Setup 6), run `installer\build.ps1`. It writes the installer, a source zip and `SHA256SUMS.txt` to `installer\output\`.
+
+To test it, run `tests\run-tests.ps1` with OBS closed. It copies the installed OBS into a temporary folder, installs the plugin there with the real setup, and checks:
+- install, upgrade and uninstall;
+- loading, clean closes and memory leaks;
+- the audio path, against exact levels;
+- effect, rack and desk presets;
+- bad preset files;
+- a restart.
+
+Your own OBS and settings are never used.
 
 ## Licence
 

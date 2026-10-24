@@ -447,6 +447,8 @@ bool Vst3Device::open(const Vst3Choice &choice, const QByteArray *componentState
 		      QString &error)
 {
 	close();
+	/* The plug-in's own code runs from here (it may show a dialog of its own). */
+	const ForeignCall foreign;
 	Host &h = *host_;
 	std::string why;
 	VST3::Hosting::Module::Ptr module = openModule(choice.path.toStdString(), why);
@@ -856,6 +858,21 @@ QString Vst3Device::detail() const
 QString Vst3Device::note() const
 {
 	return text("Console.Vst3Note");
+}
+
+QString Vst3Device::presetIdentity() const
+{
+	const Host &h = *host_;
+	if (h.component)
+		return QString::fromStdString(h.classId);
+	/* Not installed here: the class it was saved with. */
+	if (!h.missing.empty()) {
+		obs_data_t *data = obs_data_create_from_json(h.missing.c_str());
+		const QString id = data ? QString::fromUtf8(obs_data_get_string(data, "class")) : QString();
+		obs_data_release(data);
+		return id;
+	}
+	return {};
 }
 
 void Vst3Device::openSettings(QWidget *parent)

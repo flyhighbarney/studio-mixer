@@ -193,6 +193,12 @@ QString ObsFilterDevice::detail() const
 	return path.isEmpty() ? QString() : QFileInfo(path).completeBaseName();
 }
 
+QString ObsFilterDevice::presetIdentity() const
+{
+	/* A VST 2: its file name, lower case (Windows ignores case). */
+	return detail().toLower();
+}
+
 void ObsFilterDevice::openSettings(QWidget *)
 {
 	if (filter_)

@@ -35,6 +35,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "console/console-window.hpp"
 #include "church-style.hpp"
 #include "hub.hpp"
+#include "presets/remote.hpp"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
@@ -115,12 +116,20 @@ bool obs_module_load(void)
 	QObject::connect(Hub::instance(), &Hub::frontendEvent, Hub::instance(), [](int event) {
 		if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING)
 			church::console::openSavedInterface();
-		else if (event == OBS_FRONTEND_EVENT_EXIT)
+		else if (event == OBS_FRONTEND_EVENT_EXIT) {
+			church::presets::unregisterRemote();
 			church::asio::Host::instance()->close();
+		}
 	});
 
 	obs_log(LOG_INFO, "plugin loaded (version %s)", PLUGIN_VERSION);
 	return true;
+}
+
+void obs_module_post_load(void)
+{
+	/* obs-websocket may load after this plugin: its vendor API only now. */
+	church::presets::registerRemote();
 }
 
 void obs_module_unload(void)

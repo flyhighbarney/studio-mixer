@@ -178,6 +178,7 @@ private:
 	Strip *strip_ = nullptr;
 	Mode mode_ = Mode::Full;
 	QLabel *title_;
+	QPushButton *presets_ = nullptr;
 	QScrollArea *scroll_;
 	QWidget *row_;
 	QBoxLayout *rowLayout_;

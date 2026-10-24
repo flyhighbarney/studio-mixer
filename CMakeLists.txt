@@ -77,6 +77,13 @@ target_sources(
     src/motion.cpp
     src/motion.hpp
     src/panel-docks.cpp
+    src/presets/preset-menu.cpp
+    src/presets/preset-menu.hpp
+    src/presets/preset-store.cpp
+    src/presets/preset-store.hpp
+    src/presets/remote.cpp
+    src/presets/remote.hpp
+    src/third-party/obs-websocket-api.h
     src/panel-docks.hpp
     src/plugin-main.cpp
     src/protection.cpp

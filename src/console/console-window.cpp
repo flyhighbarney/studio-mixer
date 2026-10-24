@@ -12,6 +12,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include "../church-style.hpp"
 #include "../hub.hpp"
 #include "../panel-docks.hpp"
+#include "../presets/preset-menu.hpp"
 #include "../protection.hpp"
 
 #include <QApplication>
@@ -284,25 +285,34 @@ void StripWidget::showInputMenu()
 	Strip *s = strip();
 	if (!s)
 		return;
-	QMenu menu(this);
-	auto choose = [this](Input in) {
-		Strip *st = strip();
+	/* On the heap and without exec(), like the strip's own menu. */
+	auto *menuPtr = new QMenu(window());
+	menuPtr->setAttribute(Qt::WA_DeleteOnClose, true);
+	QMenu &menu = *menuPtr;
+	QPointer<StripWidget> self(this);
+	auto choose = [self](Input in) {
+		Strip *st = self ? self->strip() : nullptr;
 		if (!st)
 			return;
+		QWidget *top = self->window();
 		in.channels = st->input.channels;
 		Console *c = Console::instance();
 		if (c->feedbackRisk(in)) {
-			QMessageBox::warning(window(), text("Console.FeedbackTitle"), text("Console.FeedbackInput"));
+			QMessageBox::warning(top, text("Console.FeedbackTitle"), text("Console.FeedbackInput"));
 			return;
 		}
 		const QStringList twice = Console::alsoInObs(in);
 		if (!twice.isEmpty()) {
 			QMessageBox box(QMessageBox::Warning, text("Console.TwiceTitle"),
-					text("Console.Twice").arg(twice.join(QStringLiteral(", "))), QMessageBox::NoButton, window());
+					text("Console.Twice").arg(twice.join(QStringLiteral(", "))), QMessageBox::NoButton, top);
 			QPushButton *use = box.addButton(text("Console.TwiceUse"), QMessageBox::AcceptRole);
 			box.setDefaultButton(box.addButton(QMessageBox::Cancel));
 			box.exec();
 			if (box.clickedButton() != use)
+				return;
+			/* The question ran its own event loop: the desk may have changed. */
+			st = self ? self->strip() : nullptr;
+			if (!st)
 				return;
 		}
 		c->setInput(st, in);
@@ -377,7 +387,7 @@ void StripWidget::showInputMenu()
 			Console::instance()->setInput(st, in);
 		});
 	}
-	menu.exec(menuPos(input_));
+	menu.popup(menuPos(input_));
 }
 
 void StripWidget::showOutputMenu()
@@ -387,7 +397,9 @@ void StripWidget::showOutputMenu()
 	Strip *s = strip();
 	if (!s)
 		return;
-	QMenu menu(this);
+	auto *menuPtr = new QMenu(window());
+	menuPtr->setAttribute(Qt::WA_DeleteOnClose, true);
+	QMenu &menu = *menuPtr;
 	auto &outs = Console::instance()->outs();
 	for (int o = 0; o < static_cast<int>(outs.size()); ++o) {
 		QAction *a = menu.addAction(outs[static_cast<size_t>(o)]->name);
@@ -401,7 +413,7 @@ void StripWidget::showOutputMenu()
 			}
 		});
 	}
-	menu.exec(menuPos(output_));
+	menu.popup(menuPos(output_));
 }
 
 void StripWidget::startRename()
@@ -430,15 +442,25 @@ void StripWidget::mousePressEvent(QMouseEvent *e)
 void StripWidget::contextMenuEvent(QContextMenuEvent *e)
 {
 	emit picked(kind_, index_);
-	QMenu menu(this);
+	/* On the heap and without exec(): the desk may rebuild while the menu is
+	   open (a desk preset through obs-websocket, an interface plugged in),
+	   and a strip deleted under its own menu.exec() crashes on return. The
+	   actions' context is this strip, so they go with it. */
+	auto *menuPtr = new QMenu(window());
+	menuPtr->setAttribute(Qt::WA_DeleteOnClose, true);
+	QMenu &menu = *menuPtr;
 	menu.addAction(text("Console.Rename"), this, &StripWidget::startRename);
 	menu.addAction(text("Console.Colour"), this, [this]() {
 		if (refuseIfLocked())
 			return;
 		Strip *s = strip();
-		const QColor c = QColorDialog::getColor(s ? s->color : kBlue, this, text("Console.Colour"));
-		if (c.isValid() && strip())
-			Console::instance()->setColor(strip(), c);
+		/* The dialog runs its own event loop, in which this strip may go: it
+		   belongs to the window, and the strip is found again afterwards. */
+		const Kind k = kind_;
+		const int i = index_;
+		const QColor c = QColorDialog::getColor(s ? s->color : kBlue, window(), text("Console.Colour"));
+		if (Strip *now = c.isValid() ? Console::instance()->strip(k, i) : nullptr)
+			Console::instance()->setColor(now, c);
 	});
 	if (kind_ == Kind::Track) {
 		const int n = static_cast<int>(Console::instance()->tracks().size());
@@ -468,7 +490,7 @@ void StripWidget::contextMenuEvent(QContextMenuEvent *e)
 		});
 	});
 	del->setEnabled(!(kind_ == Kind::Out && index_ == 0));
-	menu.exec(e->globalPos());
+	menu.popup(e->globalPos());
 }
 
 void StripWidget::setSelected(bool selected)
@@ -565,6 +587,24 @@ ConsoleWindow::ConsoleWindow(QWidget *parent) : QWidget(parent)
 	addButton("Console.AddTrack", "Console.AddTrackTip", []() { Console::instance()->addTrack(); });
 	addButton("Console.AddReturn", "Console.AddReturnTip", []() { Console::instance()->addReturn(); });
 	addButton("Console.AddOut", "Console.AddOutTip", []() { Console::instance()->addOut(); });
+	/* Desk presets: the whole desk (tracks, effects, routing) saved and loaded. */
+	auto *deskPresets = new MenuButton(text("Preset.DeskButton"), toolbar_);
+	deskPresets->setObjectName("churchDeskPresets");
+	deskPresets->setProperty("console", "toolbar");
+	deskPresets->setIcon(icon("preset", kText, 14));
+	deskPresets->setIconSize(QSize(14, 14));
+	deskPresets->setToolTip(text("Preset.DeskTip"));
+	deskPresets->setAccessibleName(text("Preset.DeskButton"));
+	deskPresets->setFocusPolicy(Qt::TabFocus);
+	connect(deskPresets, &QPushButton::clicked, this, [this, deskPresets]() {
+		Console::instance()->ensureRunning();
+		/* On the heap and without exec(), like every menu here. */
+		auto *menu = new QMenu(deskPresets);
+		menu->setAttribute(Qt::WA_DeleteOnClose, true);
+		presets::fillDeskMenu(menu, window());
+		menu->popup(menuPos(deskPresets));
+	});
+	tb->addWidget(deskPresets);
 	interface_ = new MenuButton(toolbar_);
 	interface_->setProperty("console", "route");
 	interface_->setMinimumWidth(180);

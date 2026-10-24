@@ -51,6 +51,7 @@ public:
 	void openSettings(QWidget *parent) override;
 	void openInterface(QWidget *parent) override;
 	QString note() const override;
+	QString presetIdentity() const override;
 
 	/* The chooser: VST 3 effects in the system folders. False when cancelled. */
 	static bool pick(QWidget *parent, Vst3Choice &choice);

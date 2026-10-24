@@ -8,6 +8,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include "../church-style.hpp"
 #include "../dsp/compressor.hpp"
 #include "../dsp/eq8.hpp"
+#include "../presets/preset-menu.hpp"
 #include "../protection.hpp"
 #include "obs-filter-device.hpp"
 #include "vst3-device.hpp"
@@ -371,6 +372,22 @@ DeviceWindow::DeviceWindow(std::shared_ptr<dsp::Device> device, const QString &s
 	head->addWidget(power);
 	head->addWidget(title);
 	head->addStretch(1);
+	/* This effect's presets: its settings saved by name, for any track. */
+	auto *presetButton = new MenuButton(text("Preset.Menu"), this);
+	presetButton->setObjectName("churchEffectPresets");
+	presetButton->setProperty("console", "toolbar");
+	presetButton->setIcon(icon("preset", kText, 14));
+	presetButton->setIconSize(QSize(14, 14));
+	presetButton->setToolTip(text("Preset.EffectTip"));
+	presetButton->setAccessibleName(text("Preset.EffectButton"));
+	presetButton->setFocusPolicy(Qt::TabFocus);
+	connect(presetButton, &QPushButton::clicked, this, [this, presetButton]() {
+		auto *menu = new QMenu(presetButton);
+		menu->setAttribute(Qt::WA_DeleteOnClose, true);
+		presets::fillEffectMenu(menu, device_, this);
+		menu->popup(menuPos(presetButton));
+	});
+	head->addWidget(presetButton);
 	layout->addLayout(head);
 
 	auto *body = new QWidget(this);
@@ -872,20 +889,35 @@ void DevicePanel::contextMenuEvent(QContextMenuEvent *event)
 	QWidget *top = window();
 	menu->addAction(text("Console.OpenDevice").arg(deviceTitle(device_)),
 			[device, stripName, top]() { openDeviceWindow(device, stripName, top); });
+	presets::fillEffectMenu(menu->addMenu(text("Preset.Menu")), device, top);
 	menu->addSeparator();
-	menu->addAction(text("Console.MoveLeft"), [s, pos]() {
+	/* The desk may change while the menu is open (a desk preset, another
+	   collection): act only if this effect is still where it was. */
+	auto still = [s, pos, device]() {
+		auto *c = Console::instance();
+		return c->contains(s) && pos < static_cast<int>(s->rack.size()) &&
+		       s->rack[static_cast<size_t>(pos)] == device;
+	};
+	menu->addAction(text("Console.MoveLeft"), [s, pos, still]() {
 		if (!refuseIfLocked())
-			QTimer::singleShot(0, [s, pos]() { Console::instance()->moveDevice(s, pos, pos - 1); });
+			QTimer::singleShot(0, [s, pos, still]() {
+				if (still())
+					Console::instance()->moveDevice(s, pos, pos - 1);
+			});
 	})->setEnabled(pos > 0);
-	menu->addAction(text("Console.MoveRight"), [s, pos]() {
+	menu->addAction(text("Console.MoveRight"), [s, pos, still]() {
 		if (!refuseIfLocked())
-			QTimer::singleShot(0, [s, pos]() { Console::instance()->moveDevice(s, pos, pos + 1); });
+			QTimer::singleShot(0, [s, pos, still]() {
+				if (still())
+					Console::instance()->moveDevice(s, pos, pos + 1);
+			});
 	})->setEnabled(pos + 1 < n);
 	menu->addSeparator();
-	menu->addAction(text("Console.RemoveDevice"), [s, pos]() {
+	menu->addAction(text("Console.RemoveDevice"), [s, pos, still]() {
 		if (!refuseIfLocked())
-			QTimer::singleShot(0, [s, pos]() {
-				Console::instance()->removeDevice(s, pos);
+			QTimer::singleShot(0, [s, pos, still]() {
+				if (still())
+					Console::instance()->removeDevice(s, pos);
 				closeStaleDeviceWindows();
 			});
 	});
@@ -927,7 +959,30 @@ RackView::RackView(QWidget *parent) : QWidget(parent)
 	layout->setSpacing(6);
 	title_ = new QLabel(this);
 	title_->setProperty("console", "title");
-	layout->addWidget(title_);
+	/* Rack presets, beside the heading: this strip's effects, saved and loaded. */
+	auto *head = new QHBoxLayout();
+	head->setContentsMargins(0, 0, 0, 0);
+	head->addWidget(title_);
+	head->addStretch(1);
+	presets_ = new MenuButton(text("Preset.Menu"), this);
+	presets_->setObjectName("churchRackPresets");
+	presets_->setProperty("console", "toolbar");
+	presets_->setIcon(icon("preset", kText, 14));
+	presets_->setIconSize(QSize(14, 14));
+	presets_->setToolTip(text("Preset.RackTip"));
+	presets_->setAccessibleName(text("Preset.RackButton"));
+	presets_->setFocusPolicy(Qt::TabFocus);
+	presets_->setVisible(false);
+	connect(presets_, &QPushButton::clicked, this, [this]() {
+		if (!strip_ || !Console::instance()->contains(strip_))
+			return;
+		auto *menu = new QMenu(presets_);
+		menu->setAttribute(Qt::WA_DeleteOnClose, true);
+		presets::fillRackMenu(menu, strip_, window());
+		menu->popup(menuPos(presets_));
+	});
+	head->addWidget(presets_);
+	layout->addLayout(head);
 	scroll_ = new QScrollArea(this);
 	scroll_->setWidgetResizable(true);
 	row_ = new QWidget(scroll_);
@@ -972,6 +1027,7 @@ void RackView::rebuild()
 			w->deleteLater();
 		delete item;
 	}
+	presets_->setVisible(strip_ != nullptr);
 	if (!strip_) {
 		title_->setText(text("Console.NoStrip"));
 		return;
@@ -1064,7 +1120,12 @@ void RackView::rebuild()
 					return;
 				if (auto *vst3 = dynamic_cast<Vst3Device *>(device.get())) {
 					if (!vst3->load(pick, top)) {
-						Console::instance()->removeDevice(s, static_cast<int>(s->rack.size()) - 1);
+						/* Its failure message ran an event loop: take out this
+						   device only if it is still where it was put. */
+						Strip *at = nullptr;
+						int pos = -1;
+						if (presets::locate(device.get(), &at, &pos))
+							Console::instance()->removeDevice(at, pos);
 						return;
 					}
 					/* Its own window is the one to tap into. */

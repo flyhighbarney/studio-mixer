@@ -694,6 +694,7 @@ QPushButton:focus { border-color: @blue; }
 QPushButton[console="route"] { text-align: left; padding: 0px 6px; font-size: @tMeta; background: @panel; }
 /* A button that opens a menu: room for its chevron (church::MenuButton). */
 QPushButton[console="route"][menu="true"] { padding-right: 22px; }
+QPushButton[console="toolbar"][menu="true"] { padding-right: 24px; }
 /* Round buttons. Qt adds the 2px border to min/max sizes, so each radius is
    half of size + 4: 24px M/S/Cue, switches and band picks; 20px power and
    the small rack buttons; 40px Add device. */

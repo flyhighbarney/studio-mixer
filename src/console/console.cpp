@@ -40,6 +40,8 @@ QString renamedDefault(const QString &name);
 
 namespace {
 
+QString uniqueSourceName(const QString &name, obs_source_t *self = nullptr);
+
 constexpr const char *kEngineId = "studio_mixer_engine";
 constexpr const char *kOutId = "studio_mixer_out";
 constexpr const char *kOutKey = "console_out_id";
@@ -282,68 +284,7 @@ void Console::onSave(obs_data_t *data, bool saving)
 				obs_data_set_obj(data, kSaveKey, saved_);
 			return;
 		}
-		obs_data_t *console = obs_data_create();
-		auto writeStrips = [&](const char *key, std::vector<std::unique_ptr<Strip>> &strips) {
-			obs_data_array_t *array = obs_data_array_create();
-			for (auto &s : strips) {
-				obs_data_t *o = obs_data_create();
-				obs_data_set_string(o, "id", s->id.toUtf8().constData());
-				obs_data_set_string(o, "name", s->name.toUtf8().constData());
-				obs_data_set_string(o, "color", s->color.name().toUtf8().constData());
-				obs_data_set_double(o, "volume", s->state->volumeDb.load());
-				obs_data_set_double(o, "pan", s->state->pan.load());
-				obs_data_set_bool(o, "mute", s->state->mute.load());
-				obs_data_set_bool(o, "solo", s->state->solo.load());
-				obs_data_set_int(o, "out", s->state->out.load());
-				if (s->kind == Kind::Out)
-					obs_data_set_bool(o, "listen", s->state->listen.load());
-				obs_data_array_t *sends = obs_data_array_create();
-				for (auto &v : s->state->send) {
-					obs_data_t *x = obs_data_create();
-					obs_data_set_double(x, "db", v.load());
-					obs_data_array_push_back(sends, x);
-					obs_data_release(x);
-				}
-				obs_data_set_array(o, "sends", sends);
-				obs_data_array_release(sends);
-				if (s->kind == Kind::Track) {
-					obs_data_t *in = obs_data_create();
-					obs_data_set_int(in, "type", s->input.type);
-					obs_data_set_string(in, "device", s->input.device.toUtf8().constData());
-					obs_data_set_string(in, "label", s->input.label.toUtf8().constData());
-					obs_data_set_int(in, "channels", s->input.channels);
-					obs_data_set_obj(o, "input", in);
-					obs_data_release(in);
-				}
-				obs_data_array_t *devices = obs_data_array_create();
-				for (auto &d : s->rack) {
-					obs_data_t *dev = obs_data_create();
-					obs_data_set_string(dev, "type", d->type());
-					obs_data_set_bool(dev, "on", d->on());
-					obs_data_t *params = obs_data_create();
-					const auto &info = d->params();
-					for (size_t i = 0; i < info.size(); ++i)
-						obs_data_set_double(params, info[i].id.c_str(), d->get(i));
-					obs_data_set_obj(dev, "params", params);
-					obs_data_release(params);
-					const std::string extra = d->saveExtra();
-					if (!extra.empty())
-						obs_data_set_string(dev, "extra", extra.c_str());
-					obs_data_array_push_back(devices, dev);
-					obs_data_release(dev);
-				}
-				obs_data_set_array(o, "devices", devices);
-				obs_data_array_release(devices);
-				obs_data_array_push_back(array, o);
-				obs_data_release(o);
-			}
-			obs_data_set_array(console, key, array);
-			obs_data_array_release(array);
-		};
-		obs_data_set_int(console, "version", 1);
-		writeStrips("tracks", tracks_);
-		writeStrips("returns", returns_);
-		writeStrips("outs", outs_);
+		obs_data_t *console = saveDesk();
 		obs_data_set_obj(data, kSaveKey, console);
 		obs_data_release(console);
 		return;
@@ -515,7 +456,12 @@ void Console::load(obs_data_t *data)
 	auto readStrips = [&](const char *key, Kind kind) {
 		obs_data_array_t *array = obs_data_get_array(data, key);
 		const size_t n = obs_data_array_count(array);
-		for (size_t i = 0; i < n; ++i) {
+		/* A preset file may say anything: no more returns and outs than the
+		   desk can mix. */
+		const size_t most = kind == Kind::Return ? kMaxReturns : kind == Kind::Out ? kMaxOuts : SIZE_MAX;
+		if (n > most)
+			obs_log(LOG_WARNING, "mixing console: %zu %s, only the first %zu kept", n, key, most);
+		for (size_t i = 0; i < n && i < most; ++i) {
 			obs_data_t *o = obs_data_array_item(array, i);
 			auto s = std::make_unique<Strip>();
 			s->kind = kind;
@@ -551,19 +497,11 @@ void Console::load(obs_data_t *data)
 			obs_data_array_t *devices = obs_data_get_array(o, "devices");
 			for (size_t k = 0; k < obs_data_array_count(devices) && s->rack.size() < kMaxRack; ++k) {
 				obs_data_t *dev = obs_data_array_item(devices, k);
-				std::shared_ptr<dsp::Device> d = makeDevice(obs_data_get_string(dev, "type"), s.get());
-				if (d) {
-					d->prepare(sampleRate());
-					d->loadExtra(obs_data_get_string(dev, "extra"));
-					obs_data_t *params = obs_data_get_obj(dev, "params");
-					const auto &info = d->params();
-					for (size_t p = 0; p < info.size(); ++p)
-						if (obs_data_has_user_value(params, info[p].id.c_str()))
-							d->set(p, obs_data_get_double(params, info[p].id.c_str()));
-					obs_data_release(params);
-					d->setOn(obs_data_get_bool(dev, "on"));
+				if (std::shared_ptr<dsp::Device> d = loadDevice(dev, s.get()))
 					s->rack.push_back(std::move(d));
-				}
+				else
+					obs_log(LOG_WARNING, "mixing console: effect '%s' isn't available here; left out",
+						obs_data_get_string(dev, "type"));
 				obs_data_release(dev);
 			}
 			obs_data_array_release(devices);
@@ -578,6 +516,285 @@ void Console::load(obs_data_t *data)
 	readStrips("outs", Kind::Out);
 	readStrips("returns", Kind::Return);
 	readStrips("tracks", Kind::Track);
+}
+
+/* ---------------------------------------------------------------- save */
+
+obs_data_t *Console::saveDevice(dsp::Device &d, bool withOn)
+{
+	obs_data_t *dev = obs_data_create();
+	obs_data_set_string(dev, "type", d.type());
+	if (withOn)
+		obs_data_set_bool(dev, "on", d.on());
+	obs_data_t *params = obs_data_create();
+	const auto &info = d.params();
+	for (size_t i = 0; i < info.size(); ++i)
+		obs_data_set_double(params, info[i].id.c_str(), d.get(i));
+	obs_data_set_obj(dev, "params", params);
+	obs_data_release(params);
+	const std::string extra = d.saveExtra();
+	if (!extra.empty())
+		obs_data_set_string(dev, "extra", extra.c_str());
+	return dev;
+}
+
+obs_data_array_t *Console::saveRack(const Strip &s)
+{
+	obs_data_array_t *devices = obs_data_array_create();
+	for (const auto &d : s.rack) {
+		obs_data_t *dev = saveDevice(*d);
+		obs_data_array_push_back(devices, dev);
+		obs_data_release(dev);
+	}
+	return devices;
+}
+
+obs_data_t *Console::saveStrip(const Strip &s)
+{
+	obs_data_t *o = obs_data_create();
+	obs_data_set_string(o, "id", s.id.toUtf8().constData());
+	obs_data_set_string(o, "name", s.name.toUtf8().constData());
+	obs_data_set_string(o, "color", s.color.name().toUtf8().constData());
+	obs_data_set_double(o, "volume", s.state->volumeDb.load());
+	obs_data_set_double(o, "pan", s.state->pan.load());
+	obs_data_set_bool(o, "mute", s.state->mute.load());
+	obs_data_set_bool(o, "solo", s.state->solo.load());
+	obs_data_set_int(o, "out", s.state->out.load());
+	if (s.kind == Kind::Out)
+		obs_data_set_bool(o, "listen", s.state->listen.load());
+	obs_data_array_t *sends = obs_data_array_create();
+	for (auto &v : s.state->send) {
+		obs_data_t *x = obs_data_create();
+		obs_data_set_double(x, "db", v.load());
+		obs_data_array_push_back(sends, x);
+		obs_data_release(x);
+	}
+	obs_data_set_array(o, "sends", sends);
+	obs_data_array_release(sends);
+	if (s.kind == Kind::Track) {
+		obs_data_t *in = obs_data_create();
+		obs_data_set_int(in, "type", s.input.type);
+		obs_data_set_string(in, "device", s.input.device.toUtf8().constData());
+		obs_data_set_string(in, "label", s.input.label.toUtf8().constData());
+		obs_data_set_int(in, "channels", s.input.channels);
+		obs_data_set_obj(o, "input", in);
+		obs_data_release(in);
+	}
+	obs_data_array_t *devices = saveRack(s);
+	obs_data_set_array(o, "devices", devices);
+	obs_data_array_release(devices);
+	return o;
+}
+
+obs_data_t *Console::saveDesk() const
+{
+	if (!running())
+		return nullptr;
+	obs_data_t *console = obs_data_create();
+	auto writeStrips = [&](const char *key, const std::vector<std::unique_ptr<Strip>> &strips) {
+		obs_data_array_t *array = obs_data_array_create();
+		for (const auto &s : strips) {
+			obs_data_t *o = saveStrip(*s);
+			obs_data_array_push_back(array, o);
+			obs_data_release(o);
+		}
+		obs_data_set_array(console, key, array);
+		obs_data_array_release(array);
+	};
+	obs_data_set_int(console, "version", 1);
+	writeStrips("tracks", tracks_);
+	writeStrips("returns", returns_);
+	writeStrips("outs", outs_);
+	return console;
+}
+
+std::shared_ptr<dsp::Device> Console::loadDevice(obs_data_t *dev, const Strip *s, bool withOn) const
+{
+	/* A hosted plug-in loads its code here (VST 2 in obs-vst, VST 3 in ours). */
+	const ForeignCall foreign;
+	std::shared_ptr<dsp::Device> d = makeDevice(obs_data_get_string(dev, "type"), s);
+	if (!d)
+		return nullptr;
+	d->prepare(sampleRate());
+	d->loadExtra(obs_data_get_string(dev, "extra"));
+	obs_data_t *params = obs_data_get_obj(dev, "params");
+	const auto &info = d->params();
+	for (size_t p = 0; p < info.size(); ++p)
+		if (obs_data_has_user_value(params, info[p].id.c_str()))
+			d->set(p, obs_data_get_double(params, info[p].id.c_str()));
+	obs_data_release(params);
+	if (withOn)
+		d->setOn(obs_data_get_bool(dev, "on"));
+	return d;
+}
+
+/* ---------------------------------------------------------------- presets */
+
+bool Console::applyEffect(Strip *s, int position, obs_data_t *dev, QString *why)
+{
+	if (!contains(s) || position < 0 || position >= static_cast<int>(s->rack.size())) {
+		if (why)
+			*why = text("Preset.NoEffect");
+		return false;
+	}
+	const std::shared_ptr<dsp::Device> old = s->rack[static_cast<size_t>(position)];
+	if (QString::fromUtf8(obs_data_get_string(dev, "type")) != QString::fromUtf8(old->type())) {
+		if (why)
+			*why = text("Preset.OtherEffect");
+		return false;
+	}
+	if (!dynamic_cast<HostedDevice *>(old.get())) {
+		/* Our own effects take the values in place: no click, the tails ring on. */
+		obs_data_t *params = obs_data_get_obj(dev, "params");
+		const auto &info = old->params();
+		for (size_t p = 0; p < info.size(); ++p)
+			if (obs_data_has_user_value(params, info[p].id.c_str()))
+				old->set(p, obs_data_get_double(params, info[p].id.c_str()));
+		obs_data_release(params);
+		touched(true);
+		emit changed();
+		return true;
+	}
+	/* A plug-in's state is its own: a new one from the preset, the way a
+	   collection loads it, in the same place and on or off as before. */
+	std::shared_ptr<dsp::Device> fresh = loadDevice(dev, s, false);
+	if (!fresh) {
+		if (why)
+			*why = text("Preset.NoEffect");
+		return false;
+	}
+	fresh->setOn(old->on());
+	s->rack[static_cast<size_t>(position)] = std::move(fresh);
+	publish();
+	touched(true);
+	emit changed();
+	return true;
+}
+
+bool Console::applyRack(Strip *s, obs_data_array_t *devices, QStringList *skipped, QString *why)
+{
+	if (!contains(s)) {
+		if (why)
+			*why = text("Preset.NoStrip");
+		return false;
+	}
+	std::vector<std::shared_ptr<dsp::Device>> rack;
+	const size_t n = obs_data_array_count(devices);
+	for (size_t k = 0; k < n; ++k) {
+		obs_data_t *dev = obs_data_array_item(devices, k);
+		const QString type = QString::fromUtf8(obs_data_get_string(dev, "type"));
+		if (rack.size() >= kMaxRack) {
+			obs_log(LOG_WARNING, "mixing console: rack preset has %zu effects, only %d kept", n, kMaxRack);
+			obs_data_release(dev);
+			break;
+		}
+		if (std::shared_ptr<dsp::Device> d = loadDevice(dev, s))
+			rack.push_back(std::move(d));
+		else if (skipped)
+			skipped->append(type);
+		obs_data_release(dev);
+	}
+	s->rack = std::move(rack);
+	publish();
+	touched(true);
+	emit changed();
+	return true;
+}
+
+bool Console::applyDesk(obs_data_t *desk, QString *why)
+{
+	if (!running()) {
+		if (why)
+			*why = text("Preset.NotRunning");
+		return false;
+	}
+	obs_data_array_t *presetOuts = obs_data_get_array(desk, "outs");
+	const size_t nOuts = std::min<size_t>(obs_data_array_count(presetOuts), kMaxOuts);
+	obs_data_array_release(presetOuts);
+	if (nOuts == 0) {
+		if (why)
+			*why = text("Preset.NoMaster");
+		return false;
+	}
+	/* A copy to give new ids: tracks and returns fresh, each out the id of the
+	   out it replaces, so it finds that out's OBS source again. */
+	obs_data_t *copy = obs_data_create_from_json(obs_data_get_json(desk));
+	if (!copy) {
+		if (why)
+			*why = text("Preset.Broken");
+		return false;
+	}
+	auto renumber = [&](const char *key, const char *prefix, bool outs) {
+		obs_data_array_t *array = obs_data_get_array(copy, key);
+		for (size_t i = 0; i < obs_data_array_count(array); ++i) {
+			obs_data_t *o = obs_data_array_item(array, i);
+			const QString id = outs && i < outs_.size() ? outs_[i]->id : newId(prefix);
+			obs_data_set_string(o, "id", id.toUtf8().constData());
+			obs_data_release(o);
+		}
+		obs_data_array_release(array);
+	};
+	renumber("tracks", "t", false);
+	renumber("returns", "r", false);
+	renumber("outs", "o", true);
+
+	/* The outs' OBS sources are in no scene: held here across the restart, or
+	   libobs would free them (and their filters) when stop() lets go. */
+	std::vector<obs_source_t *> keep;
+	for (auto &o : outs_)
+		if (o->source)
+			keep.push_back(obs_source_get_ref(o->source->source));
+	obs_data_t *before = saveDesk();
+	/* Listen as the preset has it. A start takes Listen as on when either the
+	   saved desk or the out's OBS monitoring says so (so nothing heard goes
+	   quiet), which would keep a kept out's Listen on against the preset. */
+	{
+		obs_data_array_t *outs = obs_data_get_array(copy, "outs");
+		for (size_t i = 0; i < obs_data_array_count(outs) && i < outs_.size(); ++i) {
+			obs_data_t *o = obs_data_array_item(outs, i);
+			if (!obs_data_get_bool(o, "listen") && outs_[i]->source)
+				obs_source_set_monitoring_type(outs_[i]->source->source, OBS_MONITORING_TYPE_NONE);
+			obs_data_release(o);
+		}
+		obs_data_array_release(outs);
+	}
+
+	stop();
+	saved_ = copy;
+	start();
+	if (!running()) {
+		/* It didn't start (it logged why): the desk as it was. */
+		if (saved_)
+			obs_data_release(saved_);
+		saved_ = before;
+		before = nullptr;
+		start();
+	}
+	if (before)
+		obs_data_release(before);
+
+	const bool ok = running() && outs_.size() == nOuts;
+	/* Outs the preset doesn't have leave OBS too, as Remove out does. */
+	for (size_t i = 0; i < keep.size(); ++i) {
+		/* Only from a desk that runs: if nothing started, saved_ still names
+		   them all, and their filters must survive. */
+		if (running() && i >= outs_.size())
+			obs_source_remove(keep[i]);
+		obs_source_release(keep[i]);
+	}
+	/* An out that kept its OBS source shows the preset's name in OBS's mixer. */
+	for (auto &o : outs_)
+		if (o->source) {
+			const QString wanted = outSourceName(o->name);
+			if (QString::fromUtf8(obs_source_get_name(o->source->source)) != wanted)
+				obs_source_set_name(o->source->source,
+						    uniqueSourceName(wanted, o->source->source).toUtf8().constData());
+		}
+	if (!ok && why)
+		*why = text("Preset.DeskFailed");
+	touched(true);
+	emit changed();
+	return ok;
 }
 
 /* ---------------------------------------------------------------- sources */
@@ -621,7 +838,7 @@ namespace {
 /* A name nothing else uses: OBS lists sources by name. */
 /* A name no other source has. The source being renamed (self) doesn't count,
    so naming it again doesn't push its number up. */
-QString uniqueSourceName(const QString &name, obs_source_t *self = nullptr)
+QString uniqueSourceName(const QString &name, obs_source_t *self)
 {
 	QString unique = name;
 	for (int n = 2; n < 100; ++n) {

@@ -30,6 +30,26 @@ public:
 	virtual void openInterface(QWidget *parent) = 0;
 	/* A line for its device window. */
 	virtual QString note() const = 0;
+	/* What identifies the plug-in it runs, the same on every PC and in every
+	   language (a VST 3 class id, a VST 2 file name); empty while none is
+	   chosen. Presets of one plug-in are filed under it. */
+	virtual QString presetIdentity() const = 0;
+};
+
+/* Held while someone else's code runs on the UI thread (a plug-in loading):
+   it may run a native modal loop that still delivers Qt's posted events and
+   timers. Remote requests that change the desk wait until none is held
+   (presets/remote.cpp). UI thread only. */
+struct ForeignCall {
+	ForeignCall() { ++depth(); }
+	~ForeignCall() { --depth(); }
+	ForeignCall(const ForeignCall &) = delete;
+	ForeignCall &operator=(const ForeignCall &) = delete;
+	static int &depth()
+	{
+		static int d = 0;
+		return d;
+	}
 };
 
 } // namespace church::console

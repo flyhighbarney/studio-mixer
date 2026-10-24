@@ -109,6 +109,9 @@ Filename: "{code:ObsExe}"; WorkingDir: "{code:ObsBin}"; Description: "Start OBS"
 [Code]
 const
   ObsKey = 'SOFTWARE\OBS Studio';
+  { OBS from Steam (app 1905180) writes no ObsKey; it loads the same plugin folder. }
+  SteamObsKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 1905180';
+  ObsDownload = 'https://obsproject.com/download';
   StudioTheme = 'org.gladtidings.Yami.Studio';
   ObsDefaultTheme = 'com.obsproject.Yami.Original';
   Bom = #$EF#$BB#$BF;
@@ -116,7 +119,9 @@ const
 function ObsDir: String;
 begin
   if not RegQueryStringValue(HKLM64, ObsKey, '', Result) then
-    Result := '';
+    if not RegQueryStringValue(HKLM64, SteamObsKey, 'InstallLocation', Result) then
+      if not RegQueryStringValue(HKLM32, SteamObsKey, 'InstallLocation', Result) then
+        Result := '';
 end;
 
 function ObsExe(Param: String): String;
@@ -308,13 +313,24 @@ end;
 function InitializeSetup: Boolean;
 var
   V: String;
+  Code: Integer;
 begin
   Result := True;
   V := ObsVersion;
   if V = '' then
-    Result := SuppressibleMsgBox('OBS Studio isn''t installed on this PC (or not from obsproject.com''s installer).' + #13#10#13#10 +
-      'Install OBS Studio {#MinObs} or newer first, then run this setup again. ' +
-      'Install {#Title} anyway?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES
+    case SuppressibleMsgBox('OBS Studio isn''t installed on this PC. {#Title} runs inside OBS, ' +
+      'so install OBS Studio {#MinObs} or newer first (free, from obsproject.com), then run this setup again.' + #13#10#13#10 +
+      'Yes: open the OBS download page' + #13#10 +
+      'No: install {#Title} anyway (OBS from somewhere else, or installed later)' + #13#10 +
+      'Cancel: stop', mbConfirmation, MB_YESNOCANCEL, IDCANCEL) of
+      IDYES: begin
+        ShellExec('open', ObsDownload, '', '', SW_SHOWNORMAL, ewNoWait, Code);
+        Result := False;
+      end;
+      IDNO: Result := True;
+    else
+      Result := False;
+    end
   else if VersionLess(V, '{#MinObs}') then begin
     SuppressibleMsgBox('This PC has OBS ' + V + '. {#Title} needs OBS {#MinObs} or newer.' + #13#10#13#10 +
       'Update OBS (obsproject.com), then run this setup again.', mbCriticalError, MB_OK, IDOK);
