@@ -6,7 +6,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-3.0-or-later, see LICENSE.
 #include "audio-interface.hpp"
 
 #include "../asio/asio-host.hpp"
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 #include "../console/console.hpp"
 #include "../wasapi/channel-capture.hpp"
 
@@ -17,7 +17,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-3.0-or-later, see LICENSE.
 
 #include <algorithm>
 
-namespace church::audio {
+namespace studiomixer::audio {
 namespace {
 
 constexpr const char *kSection = "StudioMixer";
@@ -463,4 +463,4 @@ void registerInputSource()
 	obs_register_source(&info);
 }
 
-} // namespace church::audio
+} // namespace studiomixer::audio

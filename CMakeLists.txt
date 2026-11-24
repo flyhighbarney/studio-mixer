@@ -3,6 +3,8 @@ cmake_minimum_required(VERSION 3.28...3.30)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/common/bootstrap.cmake" NO_POLICY_SCOPE)
 
 project(${_name} VERSION ${_version})
+# The version is read from buildspec.json at configure time: configure again when it changes.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/buildspec.json")
 
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" OFF)
 option(ENABLE_QT "Use Qt functionality" OFF)
@@ -45,8 +47,8 @@ target_sources(
     src/interface/audio-interface.hpp
     src/interface/audio-settings.cpp
     src/interface/audio-settings.hpp
-    src/church-style.cpp
-    src/church-style.hpp
+    src/mixer-style.cpp
+    src/mixer-style.hpp
     src/console/console-window.cpp
     src/console/console-window.hpp
     src/console/console.cpp

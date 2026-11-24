@@ -1,5 +1,5 @@
 /*
-Church Control: audio devices for the Mixing Console (EQ, compressor,
+Studio Mixer: audio devices for the Mixing Console (EQ, compressor,
 limiter, reverb, delay, utility). Plain C++, no OBS, so a test program can
 run them offline through audio-lab's measurements.
 Designs come from published DSP only; see audio-lab/devices/<device>/README.md.
@@ -16,7 +16,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <string>
 #include <vector>
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 constexpr double kPi = 3.14159265358979323846;
 
@@ -118,4 +118,4 @@ std::unique_ptr<Device> createDevice(const std::string &type);
 /* Shown in the Add menu, in this order. */
 const std::vector<std::pair<std::string, std::string>> &deviceTypes();
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

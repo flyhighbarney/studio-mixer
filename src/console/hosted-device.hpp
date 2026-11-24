@@ -1,5 +1,5 @@
 /*
-Church Control: a console device that runs someone else's processing: an
+Studio Mixer: a console device that runs someone else's processing: an
 OBS audio filter (VST 2 through OBS's own host, noise suppression…) or a
 VST 3 plug-in. The rack and device windows draw them all the same way.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
@@ -13,7 +13,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 class QWidget;
 
-namespace church::console {
+namespace studiomixer::console {
 
 class HostedDevice : public dsp::Device {
 public:
@@ -52,4 +52,4 @@ struct ForeignCall {
 	}
 };
 
-} // namespace church::console
+} // namespace studiomixer::console

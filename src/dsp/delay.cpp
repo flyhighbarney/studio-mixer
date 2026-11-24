@@ -1,5 +1,5 @@
 /*
-Church Control: stereo delay.
+Studio Mixer: stereo delay.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
@@ -7,7 +7,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <algorithm>
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 namespace {
 
@@ -202,4 +202,4 @@ void Delay::render(float *left, float *right, int frames)
 	bp_[0].flush(), bp_[1].flush();
 }
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

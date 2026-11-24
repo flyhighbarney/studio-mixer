@@ -32,7 +32,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-3.0-or-later, see LICENSE.
 #include <mutex>
 #include <vector>
 
-namespace church::audio {
+namespace studiomixer::audio {
 
 enum class Driver { None, Shared, Asio };
 
@@ -125,4 +125,4 @@ private:
 constexpr const char *kInputId = "studio_interface_input";
 void registerInputSource();
 
-} // namespace church::audio
+} // namespace studiomixer::audio

@@ -1,12 +1,12 @@
 /*
-Church Control: an OBS audio filter (VST 2 and others) as a console device.
+Studio Mixer: an OBS audio filter (VST 2 and others) as a console device.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
 #include "obs-filter-device.hpp"
 
 #include "console.hpp"
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 
 #include <obs-frontend-api.h>
 
@@ -15,11 +15,13 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <algorithm>
 #include <cstring>
 
-namespace church::console {
+namespace studiomixer::console {
 
 namespace {
 
 constexpr const char *kCarrierId = "studio_mixer_carrier";
+/* The dry signal's delay line: room for a filter's latency up to ~170 ms. */
+constexpr size_t kDryRing = 8192;
 
 const char *carrierName(void *)
 {
@@ -93,6 +95,7 @@ void ObsFilterDevice::onPrepare()
 	for (int ch = 0; ch < 2; ++ch) {
 		dry_[ch].assign(AUDIO_OUTPUT_FRAMES, 0.0f);
 		wet_[ch].assign(AUDIO_OUTPUT_FRAMES, 0.0f);
+		dryRing_[ch].assign(kDryRing, 0.0f);
 	}
 }
 
@@ -113,6 +116,16 @@ void ObsFilterDevice::captured(void *param, obs_source_t *, const struct audio_d
 	std::memcpy(self->wet_[0].data(), l, n * sizeof(float));
 	std::memcpy(self->wet_[1].data(), r, n * sizeof(float));
 	self->got_ = true;
+	/* How far behind the block it was given this one is: the filter's
+	   latency, which the console lines the other tracks up with. */
+	int latency = 0;
+	if (data->timestamp && self->sentTs_ > data->timestamp)
+		latency = static_cast<int>(static_cast<double>(self->sentTs_ - data->timestamp) * self->sampleRate_ / 1e9 + 0.5);
+	latency = std::clamp(latency, 0, static_cast<int>(kDryRing - AUDIO_OUTPUT_FRAMES));
+	if (latency != self->measured_) {
+		self->measured_ = latency;
+		self->setLatency(latency);
+	}
 }
 
 void ObsFilterDevice::render(float *left, float *right, int frames)
@@ -120,8 +133,18 @@ void ObsFilterDevice::render(float *left, float *right, int frames)
 	if (!carrier_ || frames <= 0 || frames > static_cast<int>(AUDIO_OUTPUT_FRAMES))
 		return;
 	const size_t n = static_cast<size_t>(frames);
-	std::memcpy(dry_[0].data(), left, n * sizeof(float));
-	std::memcpy(dry_[1].data(), right, n * sizeof(float));
+	/* The dry signal, as late as the filter's output. */
+	const size_t lag = static_cast<size_t>(measured_);
+	for (int ch = 0; ch < 2; ++ch) {
+		const float *in = ch == 0 ? left : right;
+		std::vector<float> &ring = dryRing_[ch];
+		for (size_t i = 0; i < n; ++i) {
+			const size_t w = (dryPos_ + i) % kDryRing;
+			ring[w] = in[i];
+			dry_[ch][i] = ring[(w + kDryRing - lag) % kDryRing];
+		}
+	}
+	dryPos_ = (dryPos_ + n) % kDryRing;
 
 	/* The console's block time, so the carrier's buffer is used up by OBS
 	   each tick like any source's. */
@@ -138,11 +161,17 @@ void ObsFilterDevice::render(float *left, float *right, int frames)
 	audio.format = AUDIO_FORMAT_FLOAT_PLANAR;
 	audio.samples_per_sec = static_cast<uint32_t>(sampleRate_);
 	audio.timestamp = ts;
+	sentTs_ = ts;
 	got_ = false;
 	expect_ = frames;
 	obs_source_output_audio(carrier_, &audio);
-	if (!got_)
-		return; /* nothing came back: leave the audio as it was */
+	if (!got_) {
+		/* Nothing came back (a filter filling its buffer): the dry signal,
+		   as late as the filter's output would be. */
+		std::memcpy(left, dry_[0].data(), n * sizeof(float));
+		std::memcpy(right, dry_[1].data(), n * sizeof(float));
+		return;
+	}
 
 	const double glide = 1.0 - dsp::onePole(0.02, sampleRate_);
 	for (size_t i = 0; i < n; ++i) {
@@ -240,4 +269,4 @@ std::vector<std::pair<std::string, QString>> ObsFilterDevice::available()
 	return list;
 }
 
-} // namespace church::console
+} // namespace studiomixer::console

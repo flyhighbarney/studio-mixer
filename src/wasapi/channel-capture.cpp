@@ -28,7 +28,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 using Microsoft::WRL::ComPtr;
 
-namespace church::channels {
+namespace studiomixer::channels {
 namespace {
 
 /* PKEY_Device_FriendlyName ("Microphone (UMC404HD 192k)"), as
@@ -571,4 +571,4 @@ void shutdown()
 	all.clear();
 }
 
-} // namespace church::channels
+} // namespace studiomixer::channels

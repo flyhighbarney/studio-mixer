@@ -1,5 +1,5 @@
 /*
-Church Control: the device base (thread hand-off, bypass, registry).
+Studio Mixer: the device base (thread hand-off, bypass, registry).
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
@@ -14,7 +14,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <algorithm>
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 namespace {
 constexpr size_t kBypassSize = 8192; /* > the longest latency any device reports */
@@ -142,4 +142,4 @@ const std::vector<std::pair<std::string, std::string>> &deviceTypes()
 	return types;
 }
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

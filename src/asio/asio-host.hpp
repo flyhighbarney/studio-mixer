@@ -23,6 +23,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-3.0-or-later, see LICENSE.
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 
 #include <obs.h>
 
@@ -30,7 +31,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-3.0-or-later, see LICENSE.
 #include <mutex>
 #include <vector>
 
-namespace church::asio {
+namespace studiomixer::asio {
 
 /* An input that takes one channel (mono, heard on both sides) or two
    neighbouring channels (a stereo pair) from the interface. */
@@ -118,6 +119,17 @@ private:
 	   reset waits until that window's call has returned. */
 	bool inControlPanel_ = false;
 	bool resetPending_ = false;
+	/* A driver still in its callback a second after it was stopped: its
+	   buffers stay as they are (never freed under it) and no driver opens
+	   again until OBS restarts. */
+	bool abandoned_ = false;
+	/* The driver a reset couldn't reopen (the interface unplugged): tried
+	   again every few seconds until it opens, or another is picked or the
+	   interface closed. */
+	QString retryDriver_;
+	QTimer *retry_ = nullptr;
+	/* The driver the last failure was logged for (a retry logs a new reason only). */
+	QString driverTried_;
 
 	/* Driver thread scratch, made in open(). */
 	std::vector<std::vector<float>> in_;
@@ -145,4 +157,4 @@ private:
 constexpr const char *kInputId = "studio_asio_input";
 void registerInputSource();
 
-} // namespace church::asio
+} // namespace studiomixer::asio

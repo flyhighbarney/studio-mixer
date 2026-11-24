@@ -1,5 +1,5 @@
 /*
-Church Control: a VST 3 plug-in's own window (IPlugView) inside a Qt tool
+Studio Mixer: a VST 3 plug-in's own window (IPlugView) inside a Qt tool
 window. The plug-in draws into a native child widget's HWND; sizes go both
 ways: the plug-in asks with IPlugFrame::resizeView, the user drags the
 window when the view can resize (checkSizeConstraint, then onSize). The
@@ -17,7 +17,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 
-namespace church::console {
+namespace studiomixer::console {
 
 class Vst3Editor : public QWidget {
 public:
@@ -45,4 +45,4 @@ private:
 	double scale_ = 1.0;
 };
 
-} // namespace church::console
+} // namespace studiomixer::console

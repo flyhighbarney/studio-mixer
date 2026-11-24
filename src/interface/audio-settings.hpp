@@ -10,9 +10,9 @@ Copyright (C) 2026 Glad Tidings Media. GPL-3.0-or-later, see LICENSE.
 
 class QWidget;
 
-namespace church::audio {
+namespace studiomixer::audio {
 
 /* Opens it (or brings the open one to the front). */
 void showAudioSettings(QWidget *parent);
 
-} // namespace church::audio
+} // namespace studiomixer::audio

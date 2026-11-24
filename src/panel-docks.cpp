@@ -12,7 +12,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <obs-module.h>
 #include <util/config-file.h>
 
-namespace church {
+namespace studiomixer {
 namespace {
 
 constexpr const char *kSection = "StudioMixer";
@@ -77,4 +77,4 @@ void showPanel(const char *id, QWidget *content, bool open, QSize firstSize)
 		dock->activateWindow();
 }
 
-} // namespace church
+} // namespace studiomixer

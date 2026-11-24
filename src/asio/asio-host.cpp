@@ -5,7 +5,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-3.0-or-later, see LICENSE.
 
 #include "asio-host.hpp"
 
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 
 #include <QMainWindow>
 #include <QMetaObject>
@@ -28,7 +28,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-3.0-or-later, see LICENSE.
 bool loadAsioDriver(char *name);
 extern AsioDrivers *asioDrivers;
 
-namespace church::asio {
+namespace studiomixer::asio {
 namespace {
 
 /* ---------------------------------------------------------------- samples */
@@ -236,6 +236,22 @@ Host::Host()
 {
 	ring_[0].assign(kRing, 0.0f);
 	ring_[1].assign(kRing, 0.0f);
+	retry_ = new QTimer(this);
+	retry_->setInterval(3000);
+	connect(retry_, &QTimer::timeout, this, [this]() {
+		if (running_.load() || retryDriver_.isEmpty()) {
+			retry_->stop();
+			return;
+		}
+		const QString name = retryDriver_;
+		if (open(name)) {
+			retry_->stop();
+			retryDriver_.clear();
+		} else {
+			/* open() cleared it with the rest: still the one to come back to. */
+			retryDriver_ = name;
+		}
+	});
 }
 
 QStringList Host::drivers()
@@ -270,14 +286,24 @@ bool Host::open(const QString &name, QString *error)
 {
 	/* Quietly: the result below tells listeners once. */
 	closeQuietly(false);
+	/* Another driver picked (or this one again): no retrying an old one. */
+	if (name != retryDriver_) {
+		retry_->stop();
+		retryDriver_.clear();
+	}
 	auto fail = [&](const QString &why) {
+		/* The same reason again (a retry while the interface is away): logged once. */
+		if (why != error_ || driverTried_ != name)
+			obs_log(LOG_WARNING, "ASIO: %s: %s", name.toUtf8().constData(), why.toUtf8().constData());
+		driverTried_ = name;
 		error_ = why;
 		if (error)
 			*error = why;
-		obs_log(LOG_WARNING, "ASIO: %s: %s", name.toUtf8().constData(), why.toUtf8().constData());
 		emit stateChanged();
 		return false;
 	};
+	if (abandoned_)
+		return fail(text("Asio.Stuck"));
 	QByteArray local = name.toLocal8Bit();
 	if (!loadAsioDriver(local.data()))
 		return fail(text("Asio.CantLoad"));
@@ -395,12 +421,26 @@ void Host::stop()
 	/* Some drivers return from ASIOStop with a buffer still being filled. */
 	for (int i = 0; i < 1000 && inCallback_.load() > 0; ++i)
 		os_sleep_ms(1);
+	if (inCallback_.load() > 0) {
+		/* Still in its callback after a second: freeing its buffers (or the
+		   driver) now would pull them from under it. Left as they are. */
+		abandoned_ = true;
+		obs_log(LOG_WARNING, "ASIO: %s didn't return from its callback; left open until OBS restarts",
+			driver_.toUtf8().constData());
+		return;
+	}
 	ASIODisposeBuffers();
 	ASIOExit(); /* also releases the driver */
 }
 
 void Host::clearState()
 {
+	/* A stuck driver's callback may still read these: kept. */
+	if (abandoned_) {
+		driver_.clear();
+		outCount_ = 0;
+		return;
+	}
 	driver_.clear();
 	outCount_ = 0;
 	inNames_.clear();
@@ -432,6 +472,8 @@ void Host::closeQuietly(bool notify)
 
 void Host::close()
 {
+	retry_->stop();
+	retryDriver_.clear();
 	closeQuietly(true);
 }
 
@@ -446,7 +488,11 @@ void Host::onReset()
 	if (driver_.isEmpty())
 		return;
 	const QString name = driver_;
-	open(name);
+	if (!open(name)) {
+		/* Usually the interface unplugged: it opens again once it's back. */
+		retryDriver_ = name;
+		retry_->start();
+	}
 }
 
 void Host::showControlPanel()
@@ -642,4 +688,4 @@ void registerInputSource()
 	obs_register_source(&info);
 }
 
-} // namespace church::asio
+} // namespace studiomixer::asio

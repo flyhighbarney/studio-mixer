@@ -1,5 +1,5 @@
 /*
-Church Control: an algorithmic reverb. Predelay, input filters, early
+Studio Mixer: an algorithmic reverb. Predelay, input filters, early
 reflections, four Schroeder allpass diffusers (1962) and a feedback delay
 network with a Householder matrix after Jot and Chaigne (1991), with
 frequency-dependent decay, chorus and freeze. Design notes:
@@ -13,7 +13,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <array>
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 class Reverb : public Device {
 public:
@@ -59,4 +59,4 @@ private:
 	double predelayS_ = 0; /* smoothed, in samples */
 };
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

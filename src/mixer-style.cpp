@@ -1,9 +1,9 @@
 /*
-Church Control: look shared by every panel ("Studio — OBS, reimagined").
+Studio Mixer: look shared by every panel ("Studio — OBS, reimagined").
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
-#include "church-style.hpp"
+#include "mixer-style.hpp"
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -26,123 +26,123 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <algorithm>
 #include <cstring>
 
-namespace church {
+namespace studiomixer {
 
 QString styleSheet()
 {
 	return themed(QStringLiteral(R"(
-#churchRoot { background: @panel; border: none; border-radius: @rPanel; }
-#churchRoot QWidget { font-family: @font; }
-#churchRoot QLabel { color: @text; font-size: @tBody; background: transparent; }
-#churchRoot QLabel[role="head"] { font-size: @tTitle; font-weight: 600; }
-#churchRoot QLabel[role="muted"] { color: @muted; font-size: @tMeta; }
+#studioMixerRoot { background: @panel; border: none; border-radius: @rPanel; }
+#studioMixerRoot QWidget { font-family: @font; }
+#studioMixerRoot QLabel { color: @text; font-size: @tBody; background: transparent; }
+#studioMixerRoot QLabel[role="head"] { font-size: @tTitle; font-weight: 600; }
+#studioMixerRoot QLabel[role="muted"] { color: @muted; font-size: @tMeta; }
 
-#churchRoot QPushButton { outline: none; min-width: 0px; }
+#studioMixerRoot QPushButton { outline: none; min-width: 0px; }
 
 /* Top bar buttons: the Console's controls, kept at 32px so Go live and
    Record stay easy to hit. The border is always there but clear, so the
    focus ring below doesn't move the label. */
-#churchRoot QPushButton[role="bar"] { background: @control; color: @text; border: 2px solid transparent; border-radius: @rControl; font-size: @tTitle; font-weight: 600; padding: 0 9px 0 7px; min-height: @controlL; max-height: @controlL; }
-#churchRoot QPushButton[role="bar"]:hover { background: @hover; }
-#churchRoot QPushButton[role="bar"]:disabled { color: @disabled; }
-#churchRoot QPushButton[role="bar"][on="live"] { background: @liveFill; color: @white; }
-#churchRoot QPushButton[role="bar"][on="yellow"] { background: @yellow; color: @ink; }
-#churchRoot QPushButton[role="bar"][on="blue"] { background: @blue; color: @ink; }
+#studioMixerRoot QPushButton[role="bar"] { background: @control; color: @text; border: 2px solid transparent; border-radius: @rControl; font-size: @tTitle; font-weight: 600; padding: 0 9px 0 7px; min-height: @controlL; max-height: @controlL; }
+#studioMixerRoot QPushButton[role="bar"]:hover { background: @hover; }
+#studioMixerRoot QPushButton[role="bar"]:disabled { color: @disabled; }
+#studioMixerRoot QPushButton[role="bar"][on="live"] { background: @liveFill; color: @white; }
+#studioMixerRoot QPushButton[role="bar"][on="yellow"] { background: @yellow; color: @ink; }
+#studioMixerRoot QPushButton[role="bar"][on="blue"] { background: @blue; color: @ink; }
 /* Recording paused: Record blinks between its red fill and this. */
-#churchRoot QPushButton[role="bar"][on="live"][dark="true"] { background: @control; color: @text; }
-/* A button that opens a menu: room for its chevron (church::MenuButton). */
-#churchRoot QPushButton[role="bar"][menu="true"] { padding-right: 26px; }
-#churchRoot QPushButton[role="iconbtn"] { background: transparent; border: 2px solid transparent; padding: 0px; margin: 0px; border-radius: @rControl; min-width: @controlL; max-width: @controlL; min-height: @controlL; max-height: @controlL; }
-#churchRoot QPushButton[role="iconbtn"]:hover { background: @hover; }
+#studioMixerRoot QPushButton[role="bar"][on="live"][dark="true"] { background: @control; color: @text; }
+/* A button that opens a menu: room for its chevron (studiomixer::MenuButton). */
+#studioMixerRoot QPushButton[role="bar"][menu="true"] { padding-right: 26px; }
+#studioMixerRoot QPushButton[role="iconbtn"] { background: transparent; border: 2px solid transparent; padding: 0px; margin: 0px; border-radius: @rControl; min-width: @controlL; max-width: @controlL; min-height: @controlL; max-height: @controlL; }
+#studioMixerRoot QPushButton[role="iconbtn"]:hover { background: @hover; }
 /* Pressed: one step darker than at rest, for every button. After the hover
    and "on" rules, which have the same weight. */
-#churchRoot QPushButton[role="bar"]:pressed, #churchRoot QPushButton[role="iconbtn"]:pressed { background: @panel; }
-#churchRoot QPushButton[role="bar"][on="live"]:pressed { background: @livePressed; }
-#churchRoot QPushButton[role="bar"][on="yellow"]:pressed { background: @yellowPressed; }
-#churchRoot QPushButton[role="bar"][on="blue"]:pressed { background: @bluePressed; }
+#studioMixerRoot QPushButton[role="bar"]:pressed, #studioMixerRoot QPushButton[role="iconbtn"]:pressed { background: @panel; }
+#studioMixerRoot QPushButton[role="bar"][on="live"]:pressed { background: @livePressed; }
+#studioMixerRoot QPushButton[role="bar"][on="yellow"]:pressed { background: @yellowPressed; }
+#studioMixerRoot QPushButton[role="bar"][on="blue"]:pressed { background: @bluePressed; }
 /* In-panel icon buttons: 24px like the Console's (Qt adds the border). */
-#churchRoot QPushButton[role="iconbtn"][small="true"] { min-width: @innerM; max-width: @innerM; min-height: @innerM; max-height: @innerM; }
+#studioMixerRoot QPushButton[role="iconbtn"][small="true"] { min-width: @innerM; max-width: @innerM; min-height: @innerM; max-height: @innerM; }
 
 /* Keyboard focus (buttons take focus from Tab only): blue on dark, and a
    ring that shows on the coloured "on" states too. Kept after the role
    rules, which would otherwise win. */
-#churchRoot QPushButton:focus { border: 2px solid @blue; }
-#churchRoot QPushButton[role="bar"]:focus, #churchRoot QPushButton[role="iconbtn"]:focus { border-color: @blue; }
-#churchRoot QPushButton[role="bar"][on="live"]:focus { border-color: @white; }
-#churchRoot QPushButton[role="bar"][on="yellow"]:focus, #churchRoot QPushButton[role="bar"][on="blue"]:focus { border-color: @ink; }
-#churchRoot QFrame[role="divider"] { background: @line; min-width: 1px; max-width: 1px; }
+#studioMixerRoot QPushButton:focus { border: 2px solid @blue; }
+#studioMixerRoot QPushButton[role="bar"]:focus, #studioMixerRoot QPushButton[role="iconbtn"]:focus { border-color: @blue; }
+#studioMixerRoot QPushButton[role="bar"][on="live"]:focus { border-color: @white; }
+#studioMixerRoot QPushButton[role="bar"][on="yellow"]:focus, #studioMixerRoot QPushButton[role="bar"][on="blue"]:focus { border-color: @ink; }
+#studioMixerRoot QFrame[role="divider"] { background: @line; min-width: 1px; max-width: 1px; }
 
 /* Stream health: a pill with a dot. Green dot when fine, yellow when the
    stream or sound needs a look, outlined red when it is going wrong. */
-#churchRoot QPushButton[role="health"] { background: @control; color: @text; border: 2px solid transparent; border-radius: 16px; font-size: @tTitle; font-weight: 600; padding: 0 12px 0 10px; min-height: @controlL; max-height: @controlL; }
-#churchRoot QPushButton[role="health"]:hover { background: @hover; }
-#churchRoot QPushButton[role="health"][level="warn"] { background: @yellow; color: @ink; }
-#churchRoot QPushButton[role="health"][level="bad"] { background: @window; color: @live; border-color: @live; }
-#churchRoot QPushButton[role="health"]:pressed { background: @panel; }
-#churchRoot QPushButton[role="health"][level="warn"]:pressed { background: @yellowPressed; }
-#churchRoot QPushButton[role="health"]:focus { border-color: @blue; }
-#churchRoot QPushButton[role="health"][level="warn"]:focus { border-color: @ink; }
+#studioMixerRoot QPushButton[role="health"] { background: @control; color: @text; border: 2px solid transparent; border-radius: 16px; font-size: @tTitle; font-weight: 600; padding: 0 12px 0 10px; min-height: @controlL; max-height: @controlL; }
+#studioMixerRoot QPushButton[role="health"]:hover { background: @hover; }
+#studioMixerRoot QPushButton[role="health"][level="warn"] { background: @yellow; color: @ink; }
+#studioMixerRoot QPushButton[role="health"][level="bad"] { background: @window; color: @live; border-color: @live; }
+#studioMixerRoot QPushButton[role="health"]:pressed { background: @panel; }
+#studioMixerRoot QPushButton[role="health"][level="warn"]:pressed { background: @yellowPressed; }
+#studioMixerRoot QPushButton[role="health"]:focus { border-color: @blue; }
+#studioMixerRoot QPushButton[role="health"][level="warn"]:focus { border-color: @ink; }
 
 /* Scene cards, like the Console's strips: the outline says the state */
-#churchRoot QFrame[role="tile"] { background: @card; border: 2px solid @card; border-radius: @rCard; }
-#churchRoot QFrame[role="tile"]:hover { background: @control; border-color: @control; }
-#churchRoot QFrame[role="tile"][state="preview"] { border-color: @blue; }
-#churchRoot QFrame[role="tile"][state="program"] { border-color: @live; }
-#churchRoot QFrame[role="tile"][state="live"] { border-color: @live; }
-#churchRoot QLabel[role="thumb"] { background: @window; border-radius: @rControl; }
-#churchRoot QLabel[role="tilename"] { font-size: @tBody; font-weight: 600; }
-#churchRoot QLabel[role="mini"] { font-size: @tMeta; font-weight: 600; padding: 0 8px; min-height: @controlS; max-height: @controlS; border-radius: @rTag; background: @control; color: @muted; }
-#churchRoot QLabel[role="mini"][kind="preview"] { background: @blue; color: @ink; }
-#churchRoot QLabel[role="mini"][kind="program"] { background: @window; color: @live; border: 1px solid @live; padding: 0 7px; min-height: 18px; max-height: 18px; }
-#churchRoot QLabel[role="mini"][kind="live"] { background: @liveFill; color: @white; }
-#churchRoot QLabel[role="mini"][kind="good"] { background: @goodDim; color: @good; }
-#churchRoot QLabel[role="mini"][kind="warn"] { background: @yellow; color: @ink; }
-#churchRoot QLabel[role="mini"][kind="bad"] { background: @window; color: @live; border: 1px solid @live; padding: 0 7px; min-height: 18px; max-height: 18px; }
-#churchRoot QPushButton[role="swatch"] { background: transparent; border: 2px solid transparent; border-radius: @rControl; padding: 0px; margin: 0px; min-width: @innerM; max-width: @innerM; min-height: @innerM; max-height: @innerM; }
-#churchRoot QPushButton[role="swatch"]:hover { background: @hover; }
-#churchRoot QPushButton[role="swatch"]:pressed { background: @panel; }
-#churchRoot QPushButton[role="swatch"]:focus { border-color: @blue; }
-#churchRoot QLabel[role="kbd"] { font-size: @tMeta; font-weight: 600; min-width: @controlS; min-height: @controlS; max-height: @controlS; padding: 0 6px; border-radius: @rTag; background: @control; color: @muted; qproperty-alignment: AlignCenter; }
+#studioMixerRoot QFrame[role="tile"] { background: @card; border: 2px solid @card; border-radius: @rCard; }
+#studioMixerRoot QFrame[role="tile"]:hover { background: @control; border-color: @control; }
+#studioMixerRoot QFrame[role="tile"][state="preview"] { border-color: @blue; }
+#studioMixerRoot QFrame[role="tile"][state="program"] { border-color: @live; }
+#studioMixerRoot QFrame[role="tile"][state="live"] { border-color: @live; }
+#studioMixerRoot QLabel[role="thumb"] { background: @window; border-radius: @rControl; }
+#studioMixerRoot QLabel[role="tilename"] { font-size: @tBody; font-weight: 600; }
+#studioMixerRoot QLabel[role="mini"] { font-size: @tMeta; font-weight: 600; padding: 0 8px; min-height: @controlS; max-height: @controlS; border-radius: @rTag; background: @control; color: @muted; }
+#studioMixerRoot QLabel[role="mini"][kind="preview"] { background: @blue; color: @ink; }
+#studioMixerRoot QLabel[role="mini"][kind="program"] { background: @window; color: @live; border: 1px solid @live; padding: 0 7px; min-height: 18px; max-height: 18px; }
+#studioMixerRoot QLabel[role="mini"][kind="live"] { background: @liveFill; color: @white; }
+#studioMixerRoot QLabel[role="mini"][kind="good"] { background: @goodDim; color: @good; }
+#studioMixerRoot QLabel[role="mini"][kind="warn"] { background: @yellow; color: @ink; }
+#studioMixerRoot QLabel[role="mini"][kind="bad"] { background: @window; color: @live; border: 1px solid @live; padding: 0 7px; min-height: 18px; max-height: 18px; }
+#studioMixerRoot QPushButton[role="swatch"] { background: transparent; border: 2px solid transparent; border-radius: @rControl; padding: 0px; margin: 0px; min-width: @innerM; max-width: @innerM; min-height: @innerM; max-height: @innerM; }
+#studioMixerRoot QPushButton[role="swatch"]:hover { background: @hover; }
+#studioMixerRoot QPushButton[role="swatch"]:pressed { background: @panel; }
+#studioMixerRoot QPushButton[role="swatch"]:focus { border-color: @blue; }
+#studioMixerRoot QLabel[role="kbd"] { font-size: @tMeta; font-weight: 600; min-width: @controlS; min-height: @controlS; max-height: @controlS; padding: 0 6px; border-radius: @rTag; background: @control; color: @muted; qproperty-alignment: AlignCenter; }
 
 /* Transition switcher: one slim blue button and a line of info */
-#churchSwitcherBody QPushButton[role="take"] { background: @blue; color: @ink; border: 2px solid transparent; border-radius: @rControl; font-size: @tTitle; font-weight: 700; margin: 0px; padding: 0 28px 0 0; }
-#churchSwitcherBody QPushButton[role="take"]:hover { background: @blueHover; }
-#churchSwitcherBody QPushButton[role="take"]:pressed { background: @bluePressed; }
-#churchSwitcherBody QPushButton[role="take"]:disabled { background: @control; color: @disabled; }
-#churchSwitcherBody QPushButton[role="info"] { background: transparent; border: 2px solid transparent; border-radius: @rControl; color: @muted; font-size: @tBody; padding: 0px 4px; margin: 0px; }
-#churchSwitcherBody QPushButton[role="info"][menu="true"] { padding-right: 22px; }
-#churchSwitcherBody QPushButton[role="info"]:hover { color: @text; }
-#churchSwitcherBody QPushButton[role="info"]:pressed { color: @muted; }
-#churchSwitcherBody QPushButton[role="take"]:focus { border-color: @ink; }
-#churchSwitcherBody QPushButton[role="info"]:focus { border-color: @blue; color: @text; }
+#studioMixerSwitcherBody QPushButton[role="take"] { background: @blue; color: @ink; border: 2px solid transparent; border-radius: @rControl; font-size: @tTitle; font-weight: 700; margin: 0px; padding: 0 28px 0 0; }
+#studioMixerSwitcherBody QPushButton[role="take"]:hover { background: @blueHover; }
+#studioMixerSwitcherBody QPushButton[role="take"]:pressed { background: @bluePressed; }
+#studioMixerSwitcherBody QPushButton[role="take"]:disabled { background: @control; color: @disabled; }
+#studioMixerSwitcherBody QPushButton[role="info"] { background: transparent; border: 2px solid transparent; border-radius: @rControl; color: @muted; font-size: @tBody; padding: 0px 4px; margin: 0px; }
+#studioMixerSwitcherBody QPushButton[role="info"][menu="true"] { padding-right: 22px; }
+#studioMixerSwitcherBody QPushButton[role="info"]:hover { color: @text; }
+#studioMixerSwitcherBody QPushButton[role="info"]:pressed { color: @muted; }
+#studioMixerSwitcherBody QPushButton[role="take"]:focus { border-color: @ink; }
+#studioMixerSwitcherBody QPushButton[role="info"]:focus { border-color: @blue; color: @text; }
 
 /* Sources: rows light up on hover; the picked one gets a blue edge and opens
    up to show its main setting */
-#churchRoot QFrame[role="srcrow"] { background: transparent; border: none; border-left: 3px solid transparent; border-radius: @rControl; }
-#churchRoot QFrame[role="srcrow"]:hover { background: @card; }
-#churchRoot QFrame[role="srcrow"][sel="true"] { background: @control; border-left: 3px solid @blue; }
-#churchRoot QLabel[role="srcicon"] { background: @control; border-radius: @rControl; min-width: 24px; max-width: 24px; min-height: 24px; max-height: 24px; qproperty-alignment: AlignCenter; }
-#churchRoot QFrame[role="srcrow"][sel="true"] QLabel[role="srcicon"] { background: @hover; }
-#churchRoot QLabel[role="srcname"] { font-size: @tBody; }
+#studioMixerRoot QFrame[role="srcrow"] { background: transparent; border: none; border-left: 3px solid transparent; border-radius: @rControl; }
+#studioMixerRoot QFrame[role="srcrow"]:hover { background: @card; }
+#studioMixerRoot QFrame[role="srcrow"][sel="true"] { background: @control; border-left: 3px solid @blue; }
+#studioMixerRoot QLabel[role="srcicon"] { background: @control; border-radius: @rControl; min-width: 24px; max-width: 24px; min-height: 24px; max-height: 24px; qproperty-alignment: AlignCenter; }
+#studioMixerRoot QFrame[role="srcrow"][sel="true"] QLabel[role="srcicon"] { background: @hover; }
+#studioMixerRoot QLabel[role="srcname"] { font-size: @tBody; }
 /* Hidden: muted, not faint, so the name stays readable (4.5:1 or more);
    the crossed-out eye says it is hidden. */
-#churchRoot QLabel[role="srcname"][off="true"] { color: @muted; }
-#churchRoot QLabel[role="detail"] { color: @muted; font-size: @tMeta; }
-#churchRoot QComboBox, #churchRoot QLineEdit { background: @control; color: @text; border: 2px solid transparent; border-radius: @rControl; min-height: 22px; padding: 0 8px; font-size: @tBody; }
-#churchRoot QComboBox:hover { background: @hover; }
-#churchRoot QComboBox:pressed, #churchRoot QComboBox:on { background: @panel; }
-#churchRoot QComboBox:focus, #churchRoot QLineEdit:focus { border-color: @blue; }
-#churchRoot QComboBox::drop-down { border: none; width: 24px; }
-#churchRoot QFrame[role="toolbar"] { border: none; border-top: 1px solid @line; }
-#churchRoot QFrame[role="tooldiv"] { background: @line; min-width: 1px; max-width: 1px; min-height: 18px; max-height: 18px; }
-#churchRoot QPushButton[role="iconbtn"]:disabled { background: transparent; }
+#studioMixerRoot QLabel[role="srcname"][off="true"] { color: @muted; }
+#studioMixerRoot QLabel[role="detail"] { color: @muted; font-size: @tMeta; }
+#studioMixerRoot QComboBox, #studioMixerRoot QLineEdit { background: @control; color: @text; border: 2px solid transparent; border-radius: @rControl; min-height: 22px; padding: 0 8px; font-size: @tBody; }
+#studioMixerRoot QComboBox:hover { background: @hover; }
+#studioMixerRoot QComboBox:pressed, #studioMixerRoot QComboBox:on { background: @panel; }
+#studioMixerRoot QComboBox:focus, #studioMixerRoot QLineEdit:focus { border-color: @blue; }
+#studioMixerRoot QComboBox::drop-down { border: none; width: 24px; }
+#studioMixerRoot QFrame[role="toolbar"] { border: none; border-top: 1px solid @line; }
+#studioMixerRoot QFrame[role="tooldiv"] { background: @line; min-width: 1px; max-width: 1px; min-height: 18px; max-height: 18px; }
+#studioMixerRoot QPushButton[role="iconbtn"]:disabled { background: transparent; }
 
-#churchRoot QScrollArea, #churchRoot QScrollArea > QWidget > QWidget { background: transparent; border: none; }
-#churchRoot QScrollBar:vertical { width: 10px; background: transparent; }
-#churchRoot QScrollBar:horizontal { height: 10px; background: transparent; }
-#churchRoot QScrollBar::handle { background: @hover; border-radius: 5px; min-height: @controlL; min-width: @controlL; }
-#churchRoot QScrollBar::add-line, #churchRoot QScrollBar::sub-line { width: 0px; height: 0px; }
-#churchRoot QScrollBar::add-page, #churchRoot QScrollBar::sub-page { background: transparent; }
+#studioMixerRoot QScrollArea, #studioMixerRoot QScrollArea > QWidget > QWidget { background: transparent; border: none; }
+#studioMixerRoot QScrollBar:vertical { width: 10px; background: transparent; }
+#studioMixerRoot QScrollBar:horizontal { height: 10px; background: transparent; }
+#studioMixerRoot QScrollBar::handle { background: @hover; border-radius: 5px; min-height: @controlL; min-width: @controlL; }
+#studioMixerRoot QScrollBar::add-line, #studioMixerRoot QScrollBar::sub-line { width: 0px; height: 0px; }
+#studioMixerRoot QScrollBar::add-page, #studioMixerRoot QScrollBar::sub-page { background: transparent; }
 )"));
 }
 
@@ -401,7 +401,7 @@ void MenuButton::paintEvent(QPaintEvent *event)
 	const QString key = color.name(QColor::HexArgb) + QString::number(ratio);
 	auto found = chevrons.constFind(key);
 	if (found == chevrons.constEnd())
-		found = chevrons.insert(key, church::icon("chevron", color, size).pixmap(QSize(size, size), ratio));
+		found = chevrons.insert(key, studiomixer::icon("chevron", color, size).pixmap(QSize(size, size), ratio));
 	QPainter painter(this);
 	painter.drawPixmap(box, *found);
 }
@@ -424,7 +424,7 @@ protected:
 		if (!qobject_cast<QAbstractButton *>(widget) && !qobject_cast<QComboBox *>(widget))
 			return false;
 		for (const QWidget *w = widget->parentWidget(); w; w = w->parentWidget()) {
-			if (w->objectName().startsWith(QLatin1String("church"))) {
+			if (w->objectName().startsWith(QLatin1String("studioMixer"))) {
 				widget->setCursor(Qt::PointingHandCursor);
 				break;
 			}
@@ -448,11 +448,11 @@ QWidget *makePanel(QWidget *dockBody)
 {
 	/* OBS's theme draws a box around every dock body ("OBSDock > QWidget");
 	   the panel inside draws the design's own rounded box instead. */
-	dockBody->setObjectName("churchDockBody");
-	dockBody->setStyleSheet("#churchDockBody { background: transparent; border: none; }");
+	dockBody->setObjectName("studioMixerDockBody");
+	dockBody->setStyleSheet("#studioMixerDockBody { background: transparent; border: none; }");
 
 	auto *root = new QWidget(dockBody);
-	root->setObjectName("churchRoot");
+	root->setObjectName("studioMixerRoot");
 	root->setAttribute(Qt::WA_StyledBackground, true);
 	root->setStyleSheet(styleSheet());
 
@@ -510,4 +510,4 @@ void loadFonts()
 	}
 }
 
-} // namespace church
+} // namespace studiomixer

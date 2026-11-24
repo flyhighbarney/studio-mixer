@@ -1,11 +1,11 @@
 /*
-Church Control: a VST 3 plug-in as a console device.
+Studio Mixer: a VST 3 plug-in as a console device.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
 #include "vst3-device.hpp"
 
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 #include "../protection.hpp"
 #include "console.hpp"
 #include "vst3-editor.hpp"
@@ -56,7 +56,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
-namespace church::console {
+namespace studiomixer::console {
 
 namespace {
 
@@ -102,7 +102,7 @@ private:
 	std::atomic<size_t> read_{0}, write_{0};
 };
 
-class ChurchHostApplication : public HostApplication {
+class MixerHostApplication : public HostApplication {
 public:
 	tresult PLUGIN_API getName(String128 name) override
 	{
@@ -117,7 +117,7 @@ public:
 
 FUnknown *hostContext()
 {
-	static IPtr<ChurchHostApplication> app = owned(new ChurchHostApplication());
+	static IPtr<MixerHostApplication> app = owned(new MixerHostApplication());
 	return app.get();
 }
 
@@ -910,7 +910,7 @@ void Vst3Device::openInterface(QWidget *parent)
 	}
 	/* Owned by the console window, not by a device window that may close. */
 	QWidget *owner = parent ? parent->window() : nullptr;
-	while (owner && owner->objectName() == QLatin1String("churchDeviceWindow") && owner->parentWidget())
+	while (owner && owner->objectName() == QLatin1String("studioMixerDeviceWindow") && owner->parentWidget())
 		owner = owner->parentWidget()->window();
 	auto *editor = new Vst3Editor(h.controller.get(), QStringLiteral("%1 — %2").arg(h.name, stripName_), owner);
 	if (!editor->ok()) {
@@ -1047,4 +1047,4 @@ void setVst3EditorsEnabled(bool enabled)
 			editor->setEnabled(enabled);
 }
 
-} // namespace church::console
+} // namespace studiomixer::console

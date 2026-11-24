@@ -33,13 +33,13 @@
     },
     "platformConfig": {
         "macos": {
-            "bundleId": "org.gladtidings.studio-mixer"
+            "bundleId": "io.github.flyhighbarney.studio-mixer"
         }
     },
     "name": "studio-mixer",
     "displayName": "Studio Mixer",
-    "version": "1.1.0",
-    "author": "Glad Tidings Media",
-    "website": "https://gladtidingsworshipteam.vercel.app",
+    "version": "1.2.0",
+    "author": "flyhighbarney",
+    "website": "https://github.com/flyhighbarney/church-studio-mixing-console",
     "email": "none@example.invalid"
 }

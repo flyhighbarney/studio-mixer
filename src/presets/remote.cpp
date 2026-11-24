@@ -6,7 +6,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include "remote.hpp"
 
 #include "preset-menu.hpp"
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 #include "../console/hosted-device.hpp"
 #include "../third-party/obs-websocket-api.h"
 
@@ -17,6 +17,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <QTimer>
 #include <QThread>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -24,7 +25,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <memory>
 #include <mutex>
 
-namespace church::presets {
+namespace studiomixer::presets {
 
 using console::Console;
 using console::Strip;
@@ -310,6 +311,39 @@ void setParam(obs_data_t *req, obs_data_t *out)
 	obs_data_set_bool(out, "ok", true);
 }
 
+/* {"strip", and any of "mute", "solo", "volume" (dB), "pan" (-1…1)}. An out's
+   volume and mute are its OBS source's, as on the desk. */
+void setStrip(obs_data_t *req, obs_data_t *out)
+{
+	Strip *s = stripOf(req);
+	if (!s) {
+		fail(out, text("Preset.NoStrip"));
+		return;
+	}
+	Console *c = Console::instance();
+	const bool isOut = s->kind == console::Kind::Out;
+	if (obs_data_has_user_value(req, "mute")) {
+		if (isOut)
+			c->setOutMuted(s, obs_data_get_bool(req, "mute"));
+		else
+			s->state->mute = obs_data_get_bool(req, "mute");
+	}
+	if (obs_data_has_user_value(req, "solo") && !isOut)
+		s->state->solo = obs_data_get_bool(req, "solo");
+	if (obs_data_has_user_value(req, "volume")) {
+		const float db = std::clamp(static_cast<float>(obs_data_get_double(req, "volume")), -100.0f, 6.0f);
+		if (isOut)
+			c->setOutVolumeDb(s, db);
+		else
+			s->state->volumeDb = db;
+	}
+	if (obs_data_has_user_value(req, "pan"))
+		s->state->pan = std::clamp(static_cast<float>(obs_data_get_double(req, "pan")), -1.0f, 1.0f);
+	c->touched();
+	emit c->changed();
+	obs_data_set_bool(out, "ok", true);
+}
+
 template<void (*Fn)(obs_data_t *, obs_data_t *), bool Changes>
 void request(obs_data_t *req, obs_data_t *res, void *)
 {
@@ -329,6 +363,7 @@ const Request kRequests[] = {
 	{"ListPresets", request<listPresets, false>},
 	{"RemovePreset", request<removePreset, true>},
 	{"SetParam", request<setParam, true>},
+	{"SetStrip", request<setStrip, true>},
 };
 
 } // namespace
@@ -356,4 +391,4 @@ void unregisterRemote()
 	vendor = nullptr;
 }
 
-} // namespace church::presets
+} // namespace studiomixer::presets

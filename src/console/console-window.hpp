@@ -1,5 +1,5 @@
 /*
-Church Control: the Mixing Console window. Channel strips in a row (audio
+Studio Mixer: the Mixing Console window. Channel strips in a row (audio
 tracks, then returns, then outputs with the Master last), each with input,
 output, sends, pan, fader and meter, mute and solo; below, the selected
 strip's rack. Opened from the top bar's Console button.
@@ -11,7 +11,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include "console.hpp"
 #include "device-view.hpp"
 #include "widgets.hpp"
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 
 #include <QFrame>
 #include <QLabel>
@@ -23,7 +23,7 @@ class QBoxLayout;
 class QHBoxLayout;
 class QScrollArea;
 
-namespace church::console {
+namespace studiomixer::console {
 
 /* A strip's From or To button: a menu button that shortens its text with
    "…" to fit, keeping the whole text as its tooltip. */
@@ -135,4 +135,4 @@ void initConsoleWindow();
 /* Opens the audio interface saved in OBS's settings (once OBS has loaded). */
 void openSavedInterface();
 
-} // namespace church::console
+} // namespace studiomixer::console

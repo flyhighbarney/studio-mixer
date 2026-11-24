@@ -1,5 +1,5 @@
 /*
-Church Control: the Mixing Console, a DAW-style mixer beside OBS's own.
+Studio Mixer: the Mixing Console, a DAW-style mixer beside OBS's own.
 
 Tracks take an audio input (a mic or line in, desktop audio, an app), run
 it through a rack of devices (EQ, Compressor, Limiter, Reverb, Delay,
@@ -37,7 +37,7 @@ class QWidget;
 #include <mutex>
 #include <vector>
 
-namespace church::console {
+namespace studiomixer::console {
 
 constexpr int kMaxReturns = 4;
 constexpr int kMaxOuts = 4;
@@ -99,6 +99,8 @@ struct StripState {
 	double tonePhase = 0;
 	/* Blocks of digital silence in a row into this strip's rack. */
 	int silentBlocks = 0;
+	/* The rack's output was digital silence last block (its tails have run out). */
+	bool restOut = false;
 };
 
 /* One strip as the console edits it (UI thread). */
@@ -121,6 +123,9 @@ struct Graph {
 		std::shared_ptr<SourceRef> source;
 	};
 	std::vector<Node> tracks, returns, outs;
+	/* Each track's rack latency, written by the audio thread (the only one
+	   that uses a graph once published); sized when it is made. */
+	std::vector<int> latency;
 };
 
 class Console : public QObject {
@@ -141,6 +146,8 @@ public:
 	std::vector<std::unique_ptr<Strip>> &list(Kind kind);
 	/* The strip is still part of the console (a pointer kept across an event loop). */
 	bool contains(const Strip *strip) const;
+	/* A strip by its id (ids are never reused): the same strip after a dialog. */
+	Strip *byId(const QString &id);
 
 	/* Structure (each publishes a new graph and emits changed). */
 	Strip *addTrack();
@@ -285,7 +292,6 @@ private:
 
 	/* Audio thread. */
 	uint64_t lastTs_ = 0;
-	std::vector<int> latency_;
 	float sendBuf_[kMaxReturns][2][AUDIO_OUTPUT_FRAMES];
 	float outBuf_[kMaxOuts][2][AUDIO_OUTPUT_FRAMES];
 	float listenBuf_[2][AUDIO_OUTPUT_FRAMES];
@@ -295,4 +301,4 @@ private:
 void initConsole();
 void shutdownConsole();
 
-} // namespace church::console
+} // namespace studiomixer::console

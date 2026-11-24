@@ -8,7 +8,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-3.0-or-later, see LICENSE.
 #include "audio-interface.hpp"
 
 #include "../asio/asio-host.hpp"
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 #include "../console/console.hpp"
 
 #include <QCheckBox>
@@ -26,7 +26,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-3.0-or-later, see LICENSE.
 #include <obs-frontend-api.h>
 #include <util/config-file.h>
 
-namespace church::audio {
+namespace studiomixer::audio {
 namespace {
 
 constexpr const char *kSection = "StudioMixer";
@@ -256,4 +256,4 @@ void showAudioSettings(QWidget *parent)
 	dialog->show();
 }
 
-} // namespace church::audio
+} // namespace studiomixer::audio

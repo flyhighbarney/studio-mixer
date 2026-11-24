@@ -1,5 +1,5 @@
 /*
-Church Control: an OBS audio filter as a Mixing Console device. Above all
+Studio Mixer: an OBS audio filter as a Mixing Console device. Above all
 the VST 2.x Plug-in filter (OBS's own VST host), and with it any audio
 filter OBS has: noise suppression, noise gate, and filters from other
 plugins.
@@ -24,7 +24,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <utility>
 #include <vector>
 
-namespace church::console {
+namespace studiomixer::console {
 
 constexpr const char *kObsDevicePrefix = "obs:";
 constexpr const char *kVstFilterId = "vst_filter";
@@ -73,6 +73,14 @@ private:
 
 	/* audio thread */
 	std::vector<float> dry_[2], wet_[2];
+	/* The dry signal delayed by the filter's latency, so Dry/Wet lines up. */
+	std::vector<float> dryRing_[2];
+	size_t dryPos_ = 0;
+	/* The block time handed to the carrier, and the filter's latency measured
+	   from the time it hands back (a filter that buffers returns an earlier
+	   block). */
+	uint64_t sentTs_ = 0;
+	int measured_ = 0;
 	bool got_ = false;
 	int expect_ = 0;
 	double mixTarget_ = 1.0, mix_ = 1.0;
@@ -82,4 +90,4 @@ private:
 /* Registers the carrier's source type. */
 void registerFilterCarrier();
 
-} // namespace church::console
+} // namespace studiomixer::console

@@ -1,5 +1,5 @@
 /*
-Church Control: look shared by every panel ("Studio — OBS, reimagined").
+Studio Mixer: look shared by every panel ("Studio — OBS, reimagined").
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
@@ -17,11 +17,10 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <obs-module.h>
 
-namespace church {
+namespace studiomixer {
 
-/* The look's one set of values (the Mixing Console's, decision-console-look).
-   Every style sheet is built from these through themed(); the same values
-   are in church-theme/Studio.ovt (context/tools/look-check.mjs compares). */
+/* The look's one set of values. Every style sheet is built from these
+   through themed(). */
 
 /* Surfaces, darkest first */
 inline const QColor kWindow{0x0A, 0x0A, 0x0A};  /* window background */
@@ -138,7 +137,7 @@ protected:
 };
 
 /* The hand pointer on every button, drop-down and check box in our own
-   panels and windows (those under a "church…" object name), set once as
+   panels and windows (those under a "studioMixer…" object name), set once as
    each is first shown. Never on OBS's own widgets. */
 void installPointer();
 
@@ -162,4 +161,4 @@ void setPanelMargins(QBoxLayout *layout);
    it, then asks Qt to re-apply the app stylesheet. */
 void loadFonts();
 
-} // namespace church
+} // namespace studiomixer

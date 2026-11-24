@@ -5,7 +5,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include "preset-store.hpp"
 
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 
 #include <obs-module.h>
 #include <plugin-support.h>
@@ -20,7 +20,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <algorithm>
 #include <cstring>
 
-namespace church::presets {
+namespace studiomixer::presets {
 
 namespace {
 
@@ -260,4 +260,4 @@ bool remove(Kind kind, const QString &type, const QString &name)
 	return ok;
 }
 
-} // namespace church::presets
+} // namespace studiomixer::presets

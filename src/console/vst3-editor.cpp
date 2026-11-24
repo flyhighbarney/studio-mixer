@@ -1,5 +1,5 @@
 /*
-Church Control: a VST 3 plug-in's own window.
+Studio Mixer: a VST 3 plug-in's own window.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
@@ -17,7 +17,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 using namespace Steinberg;
 
-namespace church::console {
+namespace studiomixer::console {
 
 /* Reference counted: a plug-in may let go of it after the window is gone
    (some release it only when their view dies, with their controller), so
@@ -38,7 +38,7 @@ private:
 Vst3Editor::Vst3Editor(Vst::IEditController *controller, const QString &title, QWidget *parent)
 	: QWidget(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint)
 {
-	setObjectName("churchPluginWindow");
+	setObjectName("studioMixerPluginWindow");
 	setAttribute(Qt::WA_DeleteOnClose, true);
 	setWindowTitle(title);
 	if (!controller)
@@ -171,4 +171,4 @@ void Vst3Editor::resizeEvent(QResizeEvent *event)
 	view_->onSize(&want);
 }
 
-} // namespace church::console
+} // namespace studiomixer::console

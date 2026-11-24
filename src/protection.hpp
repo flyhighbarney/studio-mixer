@@ -1,6 +1,6 @@
 /*
-Church Control: the volunteer lock. With a PIN set by the tech lead, the
-setup can be locked so a volunteer can run the service but not change it.
+Studio Mixer: the lock hook. Another plugin may lock the setup; this one
+has no lock of its own, so it always answers "unlocked" (protection.cpp).
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
@@ -12,14 +12,10 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 class QWidget;
 
-namespace church {
+namespace studiomixer {
 
-/* Locked: Settings, adding, removing and renaming scenes and sources,
-   properties, filters and transforms, switching profile or scene
-   collection, and moving docks are blocked. Going live, recording, scene
-   switching, transitions, mixer faders and mute, Mark and the Sunday guard
-   keep working. It stops a volunteer, not a determined person: the PIN's
-   salted hash is in user.ini. */
+/* The panels ask it whether changes are allowed. In this plugin there is
+   never a PIN and never a lock. */
 class Protection : public QObject {
 	Q_OBJECT
 
@@ -57,10 +53,10 @@ private:
 	QPointer<QObject> filter_;
 };
 
-/* For the Church panels and dialogs: true, with a short note by the
+/* For the panels and dialogs: true, with a short note by the
    pointer, while the setup is locked. */
 bool refuseIfLocked();
 
 void initProtection();
 
-} // namespace church
+} // namespace studiomixer

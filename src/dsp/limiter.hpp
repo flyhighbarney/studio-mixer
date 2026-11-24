@@ -1,5 +1,5 @@
 /*
-Church Control: a lookahead brickwall limiter with Standard, Soft Clip and
+Studio Mixer: a lookahead brickwall limiter with Standard, Soft Clip and
 True Peak ceilings (true peak per ITU-R BS.1770 Annex 2, 4x oversampling),
 Link, auto release and Maximize. Design notes:
 audio-lab/devices/limiter/README.md.
@@ -12,7 +12,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <array>
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 /* 4x polyphase interpolator: 96 taps, 24 per phase (Kaiser-windowed sinc).
    BS.1770's 48-tap example under-reads by ~0.3 dB near fs/4. */
@@ -78,4 +78,4 @@ private:
 	std::vector<double> sampleHist_[2]; /* |x| kDelay samples back, for True Peak mode */
 };
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

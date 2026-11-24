@@ -1,12 +1,12 @@
 /*
-Church Control: Mixing Console controls.
+Studio Mixer: Mixing Console controls.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
 #include "widgets.hpp"
 
 #include "console.hpp"
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 
 #include <QComboBox>
 #include <QKeyEvent>
@@ -21,7 +21,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <algorithm>
 #include <cmath>
 
-namespace church::console {
+namespace studiomixer::console {
 
 namespace {
 
@@ -672,8 +672,8 @@ void refreshParamControl(QWidget *control)
 QString consoleStyle()
 {
 	return themed(QStringLiteral(R"(
-QWidget#churchConsole, QWidget#churchDeviceWindow { background: @window; }
-QWidget#churchConsole QWidget, QWidget#churchDeviceWindow QWidget { font-family: @font; color: @text; }
+QWidget#studioMixerConsole, QWidget#studioMixerDeviceWindow { background: @window; }
+QWidget#studioMixerConsole QWidget, QWidget#studioMixerDeviceWindow QWidget { font-family: @font; color: @text; }
 QLabel { background: transparent; font-size: @tBody; }
 QLabel[console="caption"] { color: @muted; font-size: @tCaption; }
 QLabel[console="title"] { font-size: @tTitle; font-weight: 600; }
@@ -692,7 +692,7 @@ QPushButton[console="toolbar"] { padding: 0px 10px 0px 8px; }
 QComboBox:hover { background: @hover; }
 QPushButton:focus { border-color: @blue; }
 QPushButton[console="route"] { text-align: left; padding: 0px 6px; font-size: @tMeta; background: @panel; }
-/* A button that opens a menu: room for its chevron (church::MenuButton). */
+/* A button that opens a menu: room for its chevron (studiomixer::MenuButton). */
 QPushButton[console="route"][menu="true"] { padding-right: 22px; }
 QPushButton[console="toolbar"][menu="true"] { padding-right: 24px; }
 /* Round buttons. Qt adds the 2px border to min/max sizes, so each radius is
@@ -746,4 +746,4 @@ QMenu::item:selected { background: @blue; color: @ink; }
 )"));
 }
 
-} // namespace church::console
+} // namespace studiomixer::console

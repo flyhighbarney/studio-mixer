@@ -1,5 +1,5 @@
 /*
-Church Control: devices in the Mixing Console: the rack (a row of device
+Studio Mixer: devices in the Mixing Console: the rack (a row of device
 panels in signal order, left to right), and each device's own window,
 opened with one click on the panel.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
@@ -22,12 +22,12 @@ class QBoxLayout;
 class QHBoxLayout;
 class QScrollArea;
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 class Eq8;
 class Compressor;
-} // namespace church::dsp
+} // namespace studiomixer::dsp
 
-namespace church::console {
+namespace studiomixer::console {
 
 QColor bandColor(int band);
 QString deviceTitle(const std::shared_ptr<dsp::Device> &device);
@@ -185,4 +185,4 @@ private:
 	std::vector<DevicePanel *> panels_;
 };
 
-} // namespace church::console
+} // namespace studiomixer::console

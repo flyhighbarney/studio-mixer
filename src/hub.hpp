@@ -1,5 +1,5 @@
 /*
-Church Control: one place that turns OBS frontend events into a Qt signal.
+Studio Mixer: one place that turns OBS frontend events into a Qt signal.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 

@@ -1,5 +1,5 @@
 /*
-Church Control: controls for the Mixing Console: a knob, a fader with its
+Studio Mixer: controls for the Mixing Console: a knob, a fader with its
 meter, a gain-reduction bar, and a parameter control made from a device's
 parameter description. Keyboard: arrows and Page keys move, Home/End go to
 the ends, double-click (or Delete) resets; Shift drags finely.
@@ -18,7 +18,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 class QComboBox;
 
-namespace church::console {
+namespace studiomixer::console {
 
 /* Position 0…1 ↔ value, for linear and log parameters. */
 double toPos(const dsp::ParamInfo &info, double value);
@@ -137,4 +137,4 @@ void refreshParamControl(QWidget *control);
 
 QString consoleStyle();
 
-} // namespace church::console
+} // namespace studiomixer::console

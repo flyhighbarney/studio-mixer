@@ -9,7 +9,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include "../interface/audio-interface.hpp"
 #include "../interface/audio-settings.hpp"
 #include "../wasapi/channel-capture.hpp"
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 #include "../hub.hpp"
 #include "../panel-docks.hpp"
 #include "../presets/preset-menu.hpp"
@@ -35,7 +35,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <algorithm>
 #include <cstring>
 
-namespace church::console {
+namespace studiomixer::console {
 
 namespace {
 
@@ -213,8 +213,12 @@ StripWidget::StripWidget(Kind kind, int index, QWidget *parent) : QFrame(parent)
 			if (!st)
 				return;
 			/* Every check (feedback, OBS's Desktop Audio echo) is in one place,
-			   shared with Studio UI's Audio Mixer. */
+			   shared with Studio UI's Audio Mixer. Its questions run event loops
+			   in which this strip's widget may be rebuilt away. */
+			QPointer<StripWidget> self(this);
 			const bool now = Console::instance()->requestListen(st, on, window());
+			if (!self)
+				return;
 			if (now != on) {
 				const QSignalBlocker block(monitor_);
 				monitor_->setChecked(now);
@@ -290,8 +294,9 @@ void StripWidget::showInputMenu()
 	menuPtr->setAttribute(Qt::WA_DeleteOnClose, true);
 	QMenu &menu = *menuPtr;
 	QPointer<StripWidget> self(this);
-	auto choose = [self](Input in) {
-		Strip *st = self ? self->strip() : nullptr;
+	const QString id = s->id;
+	auto choose = [self, id](Input in) {
+		Strip *st = self ? Console::instance()->byId(id) : nullptr;
 		if (!st)
 			return;
 		QWidget *top = self->window();
@@ -311,7 +316,7 @@ void StripWidget::showInputMenu()
 			if (box.clickedButton() != use)
 				return;
 			/* The question ran its own event loop: the desk may have changed. */
-			st = self ? self->strip() : nullptr;
+			st = Console::instance()->byId(id);
 			if (!st)
 				return;
 		}
@@ -456,10 +461,9 @@ void StripWidget::contextMenuEvent(QContextMenuEvent *e)
 		Strip *s = strip();
 		/* The dialog runs its own event loop, in which this strip may go: it
 		   belongs to the window, and the strip is found again afterwards. */
-		const Kind k = kind_;
-		const int i = index_;
+		const QString id = s ? s->id : QString();
 		const QColor c = QColorDialog::getColor(s ? s->color : kBlue, window(), text("Console.Colour"));
-		if (Strip *now = c.isValid() ? Console::instance()->strip(k, i) : nullptr)
+		if (Strip *now = c.isValid() ? Console::instance()->byId(id) : nullptr)
 			Console::instance()->setColor(now, c);
 	});
 	if (kind_ == Kind::Track) {
@@ -558,7 +562,7 @@ ConsoleWindow *ConsoleWindow::instance()
 
 ConsoleWindow::ConsoleWindow(QWidget *parent) : QWidget(parent)
 {
-	setObjectName("churchConsole");
+	setObjectName("studioMixerConsole");
 	setAttribute(Qt::WA_StyledBackground, true);
 	setStyleSheet(consoleStyle());
 	setWindowTitle(text("Console.Title"));
@@ -589,7 +593,7 @@ ConsoleWindow::ConsoleWindow(QWidget *parent) : QWidget(parent)
 	addButton("Console.AddOut", "Console.AddOutTip", []() { Console::instance()->addOut(); });
 	/* Desk presets: the whole desk (tracks, effects, routing) saved and loaded. */
 	auto *deskPresets = new MenuButton(text("Preset.DeskButton"), toolbar_);
-	deskPresets->setObjectName("churchDeskPresets");
+	deskPresets->setObjectName("studioMixerDeskPresets");
 	deskPresets->setProperty("console", "toolbar");
 	deskPresets->setIcon(icon("preset", kText, 14));
 	deskPresets->setIconSize(QSize(14, 14));
@@ -927,4 +931,4 @@ void initConsoleWindow()
 	addPanelDock(kConsoleDockId, "Console.Title", ConsoleWindow::instance());
 }
 
-} // namespace church::console
+} // namespace studiomixer::console

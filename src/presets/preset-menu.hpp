@@ -18,7 +18,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 class QMenu;
 class QWidget;
 
-namespace church::presets {
+namespace studiomixer::presets {
 
 /* The strip and place of an effect in the desk now; false when it's gone. */
 bool locate(const dsp::Device *device, console::Strip **strip, int *position);
@@ -42,4 +42,4 @@ void fillEffectMenu(QMenu *menu, std::shared_ptr<dsp::Device> device, QWidget *p
 void fillRackMenu(QMenu *menu, console::Strip *strip, QWidget *parent);
 void fillDeskMenu(QMenu *menu, QWidget *parent);
 
-} // namespace church::presets
+} // namespace studiomixer::presets

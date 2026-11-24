@@ -1,5 +1,5 @@
 /*
-Church Control: an eight-band EQ. Stereo, Left/Right or Mid/Side; each band
+Studio Mixer: an eight-band EQ. Stereo, Left/Right or Mid/Side; each band
 any of eight shapes; Adaptive Q and Scale. Design notes:
 audio-lab/devices/eq-eight/README.md.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
@@ -12,7 +12,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <array>
 #include <complex>
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 class Eq8 : public Device {
 public:
@@ -65,4 +65,4 @@ private:
 	double outTarget_ = 1.0, out_ = 1.0;
 };
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

@@ -5,7 +5,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include "preset-menu.hpp"
 
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 #include "../console/device-view.hpp"
 #include "../console/hosted-device.hpp"
 #include "../protection.hpp"
@@ -23,7 +23,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <functional>
 
-namespace church::presets {
+namespace studiomixer::presets {
 
 using console::Console;
 using console::Strip;
@@ -119,12 +119,7 @@ QString presetKey(const dsp::Device &device)
 
 Strip *stripById(const QString &id)
 {
-	auto *c = Console::instance();
-	for (auto *group : {&c->tracks(), &c->returns(), &c->outs()})
-		for (auto &s : *group)
-			if (s->id == id)
-				return s.get();
-	return nullptr;
+	return Console::instance()->byId(id);
 }
 
 bool locate(const dsp::Device *device, Strip **strip, int *position)
@@ -348,4 +343,4 @@ void fillDeskMenu(QMenu *menu, QWidget *parent)
 		});
 }
 
-} // namespace church::presets
+} // namespace studiomixer::presets

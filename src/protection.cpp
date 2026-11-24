@@ -1,12 +1,12 @@
 /*
-Studio UI: no volunteer lock in this OBS. The interface stays so the panels
-that ask "is it locked?" build unchanged; the answer is always no.
+Studio Mixer: no lock. The interface stays so the panels that ask
+"is it locked?" build unchanged; the answer is always no.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
 #include "protection.hpp"
 
-namespace church {
+namespace studiomixer {
 
 Protection *Protection::instance()
 {
@@ -61,4 +61,4 @@ bool refuseIfLocked()
 
 void initProtection() {}
 
-} // namespace church
+} // namespace studiomixer

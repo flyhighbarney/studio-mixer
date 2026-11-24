@@ -1,5 +1,5 @@
 /*
-Church Control: the look's motion values (decision-ui-consistency). Every
+Studio Mixer: the look's motion values (decision-ui-consistency). Every
 animation takes its time and curve from here, and none runs longer than
 0.8 s. Style sheets can't animate, so motion is a QVariantAnimation driving
 something a widget paints.
@@ -10,7 +10,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <QEasingCurve>
 
-namespace church::motion {
+namespace studiomixer::motion {
 
 /* Times in ms. */
 constexpr int kTap = 80;       /* the pressed colour */
@@ -50,4 +50,4 @@ bool enabled();
 /* A time from above, or 0 while motion is off. */
 int ms(int duration);
 
-} // namespace church::motion
+} // namespace studiomixer::motion

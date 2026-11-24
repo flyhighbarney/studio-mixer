@@ -1,5 +1,5 @@
 /*
-Church Control: a VST 3 plug-in as a Mixing Console device. OBS's own host
+Studio Mixer: a VST 3 plug-in as a Mixing Console device. OBS's own host
 (obs-vst) loads VST 2 only, so the console hosts VST 3 itself, with
 Steinberg's VST 3 SDK (MIT): it scans the system VST3 folders, loads the
 plug-in's component, processor and controller, processes stereo 32-bit
@@ -22,7 +22,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <memory>
 #include <string>
 
-namespace church::console {
+namespace studiomixer::console {
 
 constexpr const char *kVst3DeviceType = "vst3";
 
@@ -89,4 +89,4 @@ void releaseVst3Modules();
 /* The volunteer lock: plug-in windows follow the device windows. */
 void setVst3EditorsEnabled(bool enabled);
 
-} // namespace church::console
+} // namespace studiomixer::console

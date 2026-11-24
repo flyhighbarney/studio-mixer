@@ -1,5 +1,5 @@
 /*
-Church Control: a feed-forward compressor and expander after Giannoulis,
+Studio Mixer: a feed-forward compressor and expander after Giannoulis,
 Massberg and Reiss, "Digital Dynamic Range Compressor Design" (JAES 2012):
 Peak / RMS / Expand, soft knee, lookahead, Lin or Log envelope, auto release,
 makeup, dry/wet and a sidechain high-pass. Design notes:
@@ -11,7 +11,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include "biquad.hpp"
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 class Compressor : public Device {
 public:
@@ -57,4 +57,4 @@ private:
 	float grPeak_ = 0, levelPeak_ = -120;
 };
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

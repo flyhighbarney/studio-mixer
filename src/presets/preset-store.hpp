@@ -18,7 +18,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <vector>
 
-namespace church::presets {
+namespace studiomixer::presets {
 
 enum class Kind { Effect, Rack, Desk };
 
@@ -52,4 +52,4 @@ obs_data_t *load(Kind kind, const QString &type, const QString &name, QString *w
 obs_data_t *loadFile(const QString &path, Kind kind, const QString &type, QString *why);
 bool remove(Kind kind, const QString &type, const QString &name);
 
-} // namespace church::presets
+} // namespace studiomixer::presets

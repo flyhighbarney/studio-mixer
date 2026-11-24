@@ -1,5 +1,5 @@
 /*
-Church Control: the look's motion values.
+Studio Mixer: the look's motion values.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
@@ -11,7 +11,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <windows.h>
 #endif
 
-namespace church::motion {
+namespace studiomixer::motion {
 
 bool enabled()
 {
@@ -35,4 +35,4 @@ int ms(int duration)
 	return enabled() ? duration : 0;
 }
 
-} // namespace church::motion
+} // namespace studiomixer::motion

@@ -1,5 +1,5 @@
 /*
-Church Control: algorithmic reverb.
+Studio Mixer: algorithmic reverb.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
@@ -7,7 +7,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <algorithm>
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 namespace {
 
@@ -224,4 +224,4 @@ void Reverb::render(float *left, float *right, int frames)
 	}
 }
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

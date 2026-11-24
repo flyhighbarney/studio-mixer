@@ -1,5 +1,5 @@
 /*
-Church Control: compressor / expander.
+Studio Mixer: compressor / expander.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
@@ -7,7 +7,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <algorithm>
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 namespace {
 constexpr double kInfRatio = 100.0; /* the top of the Ratio knob means ∞:1 */
@@ -188,4 +188,4 @@ void Compressor::render(float *left, float *right, int frames)
 	meter[1].store(levelPeak);
 }
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

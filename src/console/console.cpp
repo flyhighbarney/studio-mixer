@@ -8,7 +8,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include "../asio/asio-host.hpp"
 #include "../interface/audio-interface.hpp"
 #include "../wasapi/channel-capture.hpp"
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 #include "../hub.hpp"
 #include "obs-filter-device.hpp"
 #include "vst3-device.hpp"
@@ -28,10 +28,10 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
 #include <xmmintrin.h>
-#define CHURCH_HAVE_SSE 1
+#define STUDIO_MIXER_HAVE_SSE 1
 #endif
 
-namespace church::console {
+namespace studiomixer::console {
 
 /* An out strip's source in OBS: "Sound Desk · Master". */
 QString outSourceName(const QString &stripName);
@@ -47,9 +47,23 @@ constexpr const char *kOutId = "studio_mixer_out";
 constexpr const char *kOutKey = "console_out_id";
 constexpr const char *kSaveKey = "studio_mixer";
 constexpr size_t kPdcSize = 8192;
-/* Seconds of digital silence after which a rack of our own effects rests:
-   longer than any reverb or delay tail they can make. */
+/* Seconds of digital silence in, after which a rack of our own effects may
+   rest, once its output is silent too (a 60 s reverb or a frozen delay
+   rings on as long as it sounds). */
 constexpr int kRestSeconds = 10;
+
+/* Samples that aren't numbers (NaN, infinity) become silence, where audio
+   comes from outside the desk's own effects: an input, a hosted plug-in.
+   One would stick in every delay line and filter after it. */
+void sanitize(float *left, float *right, size_t frames)
+{
+	for (size_t i = 0; i < frames; ++i) {
+		if (!std::isfinite(left[i]))
+			left[i] = 0.0f;
+		if (!std::isfinite(right[i]))
+			right[i] = 0.0f;
+	}
+}
 
 bool silent(const float *left, const float *right, size_t frames)
 {
@@ -1154,10 +1168,14 @@ bool Console::requestListen(Strip *out, bool on, QWidget *parent)
 		setOutMonitored(out, false);
 		return false;
 	}
+	/* Each question runs its own event loop, in which the desk may change (a
+	   desk preset, another collection): the out is found again by its id. */
+	const QString id = out->id;
 	if (cueRisk()) {
 		/* A Desktop-audio track would hear this output and feed back. */
 		QMessageBox::warning(parent, text("Console.FeedbackTitle"), text("Console.FeedbackCue"));
-		return outMonitored(out);
+		Strip *now = byId(id);
+		return now && outMonitored(now);
 	}
 	/* OBS's own Desktop Audio records the speakers Listen plays on: the
 	   stream would get the mix twice (an echo). Muting it is the easy fix;
@@ -1174,6 +1192,9 @@ bool Console::requestListen(Strip *out, bool on, QWidget *parent)
 		box.addButton(QMessageBox::Cancel);
 		box.setDefaultButton(mute);
 		box.exec();
+		out = byId(id);
+		if (!out || !out->source)
+			return false;
 		if (box.clickedButton() == mute) {
 			for (const QString &name : echo)
 				if (obs_source_t *s = obs_get_source_by_name(name.toUtf8().constData())) {
@@ -1337,6 +1358,15 @@ bool Console::contains(const Strip *strip) const
 			if (s.get() == strip)
 				return true;
 	return false;
+}
+
+Strip *Console::byId(const QString &id)
+{
+	for (auto *list : {&tracks_, &returns_, &outs_})
+		for (auto &s : *list)
+			if (s->id == id)
+				return s.get();
+	return nullptr;
 }
 
 std::shared_ptr<dsp::Device> Console::addDevice(Strip *s, const std::string &type, int position)
@@ -1536,10 +1566,16 @@ void Console::publish()
 	for (obs_source_t *now : inputs)
 		if (std::find(before.begin(), before.end(), now) == before.end())
 			obs_source_add_active_child(engine_, now);
-	std::lock_guard<std::mutex> lock(pendingMutex_);
-	if (pending_)
-		trash_.push_back(std::move(pending_));
-	pending_ = std::move(graph);
+	graph->latency.assign(graph->tracks.size(), 0);
+	/* A graph the audio thread never took is freed here, on the UI thread:
+	   only graphs it ran go through trash_ (at most one a block, so the
+	   audio thread never grows it). */
+	std::shared_ptr<Graph> unused;
+	{
+		std::lock_guard<std::mutex> lock(pendingMutex_);
+		unused = std::move(pending_);
+		pending_ = std::move(graph);
+	}
 }
 
 void Console::enumChildren(obs_source_enum_proc_t cb, void *param)
@@ -1571,7 +1607,7 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 		return false;
 	Graph &g = *live_;
 
-#ifdef CHURCH_HAVE_SSE
+#ifdef STUDIO_MIXER_HAVE_SSE
 	/* Flush denormals while we run (tails decaying to nothing are slow otherwise). */
 	const unsigned int csr = _mm_getcsr();
 	_mm_setcsr(csr | 0x8040);
@@ -1600,7 +1636,7 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 		const uint64_t tick = tickTs.load();
 		ts = tick ? tick + duration : (lastTs_ ? lastTs_ + duration : 0);
 		if (!ts) {
-#ifdef CHURCH_HAVE_SSE
+#ifdef STUDIO_MIXER_HAVE_SSE
 			_mm_setcsr(csr);
 #endif
 			return false;
@@ -1620,10 +1656,14 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 			st.silentBlocks = 0;
 		else if (st.silentBlocks < restBlocks)
 			++st.silentBlocks;
-		if (st.silentBlocks >= restBlocks && canRest(rack))
+		if (st.silentBlocks >= restBlocks && st.restOut && canRest(rack))
 			return;
-		for (auto &d : rack)
+		for (auto &d : rack) {
 			d->process(l, r, static_cast<int>(N));
+			if (dynamic_cast<const HostedDevice *>(d.get()))
+				sanitize(l, r, N);
+		}
+		st.restOut = silent(l, r, N);
 	};
 
 	const size_t nRet = std::min<size_t>(g.returns.size(), kMaxReturns);
@@ -1639,9 +1679,8 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 
 	/* Inputs and racks; the longest rack sets the line-up delay. */
 	int maxLatency = 0;
-	if (latency_.size() < g.tracks.size())
-		latency_.resize(g.tracks.size() * 2); /* grows rarely, with the track count */
-	std::vector<int> &latency = latency_;
+	/* Sized by publish() on the UI thread: nothing is allocated here. */
+	std::vector<int> &latency = g.latency;
 	for (size_t ti = 0; ti < g.tracks.size(); ++ti) {
 		auto &t = g.tracks[ti];
 		StripState &st = *t.state;
@@ -1663,6 +1702,7 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 				if (a && b) {
 					std::memcpy(st.buf[0] + pos, a, (N - pos) * sizeof(float));
 					std::memcpy(st.buf[1] + pos, b, (N - pos) * sizeof(float));
+					sanitize(st.buf[0], st.buf[1], N);
 				}
 			}
 		}
@@ -1692,7 +1732,8 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 	/* Faders, pan, sends, routing. */
 	for (size_t ti = 0; ti < g.tracks.size(); ++ti) {
 		StripState &st = *g.tracks[ti].state;
-		const int lineUp = maxLatency - latency[ti];
+		/* Latency past the ring's length is lined up as far as it reaches. */
+		const int lineUp = maxLatency - std::min(latency[ti], maxLatency);
 		for (int ch = 0; ch < 2; ++ch) {
 			float *x = st.buf[ch];
 			std::vector<float> &ring = st.pdc[ch];
@@ -1781,6 +1822,8 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 		StripState &st = *out.state;
 		float *l = outBuf_[oi][0], *r = outBuf_[oi][1];
 		runRack(st, out.rack, l, r);
+		/* Nothing that isn't a number reaches OBS (or the stream). */
+		sanitize(l, r, N);
 		float peak[2] = {0, 0};
 		for (size_t i = 0; i < N; ++i) {
 			peak[0] = std::max(peak[0], std::abs(l[i]));
@@ -1824,7 +1867,7 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 	if (listenOut)
 		host->pushListen(listenBuf_[0], listenBuf_[1], N);
 
-#ifdef CHURCH_HAVE_SSE
+#ifdef STUDIO_MIXER_HAVE_SSE
 	_mm_setcsr(csr);
 #endif
 	/* The engine adds nothing to OBS's mix itself: the outputs carry it. */
@@ -1890,4 +1933,4 @@ void shutdownConsole()
 	releaseVst3Modules();
 }
 
-} // namespace church::console
+} // namespace studiomixer::console

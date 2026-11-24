@@ -14,7 +14,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 class QDockWidget;
 class QWidget;
 
-namespace church {
+namespace studiomixer {
 
 constexpr const char *kConsoleDockId = "studio-mixer-console";
 
@@ -27,4 +27,4 @@ QDockWidget *panelDock(const char *id);
    was left. */
 void showPanel(const char *id, QWidget *content, bool open, QSize firstSize);
 
-} // namespace church
+} // namespace studiomixer

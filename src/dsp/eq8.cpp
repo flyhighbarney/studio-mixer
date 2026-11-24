@@ -1,5 +1,5 @@
 /*
-Church Control: eight-band EQ.
+Studio Mixer: eight-band EQ.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
@@ -7,7 +7,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <algorithm>
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 namespace {
 
@@ -260,4 +260,4 @@ std::complex<double> Eq8::curve(int set, double hz) const
 	return h;
 }
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

@@ -3,7 +3,7 @@ Bug tests for Studio Mixer (the Sound Desk): the installer, loading in OBS,
 the audio path, effect / rack / desk presets, bad preset files, and keeping
 things across restarts and reinstalls.
 
-  tests\run-tests.ps1 [-Setup <ChurchStudioMixingConsole-Setup-x.y.z.exe>]
+  tests\run-tests.ps1 [-Setup <StudioMixer-Setup-x.y.z.exe>]
                       [-OldSetup <an older setup, for the upgrade test>]
                       [-ObsDir 'C:\Program Files\obs-studio'] [-Rig <folder>]
                       [-ChurchControl <church-control plugin folder>] [-Keep]
@@ -30,7 +30,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $version = (Get-Content (Join-Path $repo 'buildspec.json') -Raw | ConvertFrom-Json).version
-if (-not $Setup) { $Setup = Join-Path $repo "installer\output\ChurchStudioMixingConsole-Setup-$version.exe" }
+if (-not $Setup) { $Setup = Join-Path $repo "installer\output\StudioMixer-Setup-$version.exe" }
 if (-not $OldSetup) { $OldSetup = Join-Path $repo 'installer\output\ChurchStudioMixingConsole-Setup-1.0.0.exe' }
 if (-not (Test-Path $Setup)) { throw "no setup at $Setup (installer\build.ps1 makes it)" }
 if (Get-Process obs64 -ErrorAction SilentlyContinue) { throw 'An OBS is open. Close it first.' }
@@ -133,6 +133,9 @@ function Start-Obs([switch]$NoPlugins) {
 	Link-PluginData
 	$env:OBS_PLUGINS_PATH = if ($NoPlugins) { Join-Path $Rig 'none\%module%' } else { "$plugins\%module%\bin\64bit" }
 	$env:OBS_PLUGINS_DATA_PATH = $pdata
+	# OBS 33 reads the bin\64bit + data layout from these instead.
+	$env:OBS_LEGACY_PLUGINS_PATH = $env:OBS_PLUGINS_PATH
+	$env:OBS_LEGACY_PLUGINS_DATA_PATH = $pdata
 	$script:proc = Start-Process (Join-Path $bin 'obs64.exe') -WorkingDirectory $bin -ArgumentList '--disable-missing-files-check' -PassThru
 	for ($i = 0; $i -lt 60; $i++) {
 		Start-Sleep -Milliseconds 500
@@ -373,6 +376,27 @@ Check 'A6' 'Reverb and Delay give sound (no silence, no overflow)' {
 		$p = Peak (Master-Name) 2 2.5
 		if ($p.max -lt -60 -or $p.max -gt 0) { return ('{0}: peak {1:N2}' -f $t, $p.max) }
 	}
+	$true
+}
+
+Check 'A7' 'an OBS filter hosted in the rack (Gain -6 dB): -24.00' {
+	$gain = Dev 'obs:gain_filter'
+	$gain.extra = '{"db":-6.0}'
+	$r = Set-Desk (Desk @((Strip 'Tone' @($gain) $tone)))
+	if (-not $r.ok) { return "SetDesk: $($r.error)" }
+	$p = Peak (Master-Name)
+	if (-not (Near $p.max -24.00 0.05)) { return ('{0:N2}' -f $p.max) }
+	$true
+}
+Check 'A8' 'a 60 s reverb tail still rings 14 s after its source stops (no early rest)' {
+	$t = Strip 'Tone' @() $tone
+	$t.sends[0] = @{ db = 0 }
+	$null = Set-Desk (Desk @($t) @((Strip 'Hall' @((Dev 'reverb' @{ dry_wet = 100; decay = 60 })))))
+	Start-Sleep 3
+	$r = Vendor 'SetStrip' @{ strip = @{ kind = 'track'; index = 0 }; mute = $true }
+	if (-not $r.ok) { return "SetStrip: $($r.error)" }
+	$p = Peak (Master-Name) 2 14
+	if ($p.max -lt -90) { return ('silent ({0:N2}) after 14 s' -f $p.max) }
 	$true
 }
 

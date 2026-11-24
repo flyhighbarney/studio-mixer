@@ -1,4 +1,4 @@
-# Church Studio Mixing Console
+# Studio Mixer
 
 A DAW-style mixing console for OBS Studio, shown in OBS as the **Sound Desk**. Every input of your audio interface becomes a track of its own, with effects, sends and outputs. It's a plugin for the official OBS Studio and changes nothing else in OBS.
 
@@ -30,7 +30,7 @@ A DAW-style mixing console for OBS Studio, shown in OBS as the **Sound Desk**. E
 - **Feedback and double-sound guards:**
   - it won't Listen into a Desktop Audio capture of the same device;
   - it tells you when OBS already records the interface (it would go out twice), with a button to mute it in OBS.
-- Open it from **Tools → Studio Mixer (Sound Desk)**, **Docks → Sound Desk**, or the **Sound desk** button of [Church Studio UI](https://github.com/flyhighbarney/church-studio-ui).
+- Open it from **Tools → Studio Mixer (Sound Desk)** or **Docks → Sound Desk**. Other plugins can open it too (see **For plugin authors** below).
 
 ## Presets
 
@@ -51,7 +51,7 @@ Presets are JSON files in OBS's settings folder, so they survive reinstalls and 
 
 To use them on another PC, copy the files into the same folders there. A desk preset keeps its inputs. An input that isn't on the other PC shows as not connected until you pick another. Interface inputs (**In 1**, **In 2**…) use whichever interface Audio settings has. Effects that aren't installed there (a VST plug-in, say) are left out, and the message names them.
 
-**Remote control:** obs-websocket requests to the vendor `studio-mixer` (`GetDesk`, `SetDesk`, `SavePreset`, `LoadPreset`, `ListPresets`, `RemovePreset`, `SetParam`). Stream Deck and similar tools can load presets this way. `tests/run-tests.ps1` uses them to test the plugin.
+**Remote control:** obs-websocket requests to the vendor `studio-mixer` (`GetDesk`, `SetDesk`, `SavePreset`, `LoadPreset`, `ListPresets`, `RemovePreset`, `SetParam`, `SetStrip`). Stream Deck and similar tools can load presets this way. `tests/run-tests.ps1` uses them to test the plugin.
 
 ## First start and ASIO
 
@@ -69,10 +69,30 @@ On first start the console picks the interface it finds (the first recording dev
 
 1. You need OBS Studio 31.1 or newer, from [obsproject.com](https://obsproject.com) or Steam. It's tested on 32.2.2.
 2. Close OBS.
-3. Download `ChurchStudioMixingConsole-Setup-<version>.exe` from [Releases](https://github.com/flyhighbarney/church-studio-mixing-console/releases) and run it. Windows asks for admin rights, because the plugin goes to `C:\ProgramData\obs-studio\plugins\studio-mixer`.
+3. Download `StudioMixer-Setup-<version>.exe` from [Releases](https://github.com/flyhighbarney/church-studio-mixing-console/releases) and run it. Windows asks for admin rights, because the plugin goes to `C:\ProgramData\obs-studio\plugins\studio-mixer`.
 4. Start OBS and open the Sound Desk.
 
-It works on its own, with Church Studio UI, or next to the full Church Studio. Uninstall it from Settings → Apps.
+Uninstall it from Settings → Apps. Versions 1.0 and 1.1 were called "Church Studio Mixing Console": the new setup upgrades them in place, and the desk and presets are kept.
+
+**Without the installer** (a portable OBS, or if you'd rather copy files): download `StudioMixer-<version>-windows-x64.zip` from the same release and follow `INSTALL.txt` inside it.
+
+- **Not supported:**
+  - the ARM64 build of OBS (setup refuses it; the x64 OBS on an ARM PC works).
+- **Unattended installs:** `/VERYSILENT /SUPPRESSMSGBOXES` installs even when OBS isn't there yet. `/NOOBSCHECK` skips the OBS check entirely.
+
+## For plugin authors
+
+Other OBS plugins can drive the Sound Desk through procs on OBS's global proc handler (`obs_get_proc_handler()`):
+
+| Proc | Does |
+|---|---|
+| `studio_mixer_set_open(in bool open)` | shows or hides the Sound Desk |
+| `studio_mixer_is_open(out bool open)` | whether it is shown |
+| `studio_mixer_ensure_running()` | starts the desk without showing it |
+| `studio_mixer_listen(in ptr source, in bool on, out bool listening)` | Listen (headphones) on a Sound Desk output |
+| `studio_mixer_is_listening(in ptr source, out bool known, out bool listening)` | whether it is listened to |
+
+Its outputs are OBS sources of the kind `studio_mixer_out`.
 
 ## Build
 
@@ -86,7 +106,7 @@ cmake --preset windows-x64
 cmake --build --preset windows-x64 --config Release
 ```
 
-To make the installer (needs Inno Setup 6), run `installer\build.ps1`. It writes the installer, a source zip and `SHA256SUMS.txt` to `installer\output\`.
+To make the installer (needs Inno Setup 6), run `installer\build.ps1`. It writes the installer, the manual-install zip, a source zip and `SHA256SUMS.txt` to `installer\output\`.
 
 To test it, run `tests\run-tests.ps1` with OBS closed. It copies the installed OBS into a temporary folder, installs the plugin there with the real setup, and checks:
 - install, upgrade and uninstall;

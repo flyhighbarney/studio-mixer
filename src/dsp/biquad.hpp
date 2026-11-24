@@ -1,5 +1,5 @@
 /*
-Church Control: second-order filter sections from R. Bristow-Johnson's
+Studio Mixer: second-order filter sections from R. Bristow-Johnson's
 "Audio EQ Cookbook" (W3C note), in transposed direct form II with double
 state, so low, narrow bands stay clean.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
@@ -12,7 +12,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <algorithm>
 #include <complex>
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 enum class Shape { LowCut48, LowCut12, LowShelf, Bell, Notch, HighShelf, HighCut12, HighCut48, LowPass, HighPass, BandPass };
 
@@ -124,4 +124,4 @@ struct Section {
 	}
 };
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

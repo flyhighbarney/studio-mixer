@@ -23,7 +23,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <vector>
 
-namespace church::channels {
+namespace studiomixer::channels {
 
 /* A recording device as the input menu shows it. */
 struct DeviceInfo {
@@ -60,4 +60,4 @@ void unsubscribe(obs_source_t *source);
 /* Stops every capture (OBS is closing). */
 void shutdown();
 
-} // namespace church::channels
+} // namespace studiomixer::channels

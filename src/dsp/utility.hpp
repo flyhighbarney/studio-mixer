@@ -1,5 +1,5 @@
 /*
-Church Control: Utility: gain, pan, width, mono and phase flips.
+Studio Mixer: Utility: gain, pan, width, mono and phase flips.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
@@ -7,7 +7,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include "device.hpp"
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 class Utility : public Device {
 public:
@@ -56,4 +56,4 @@ private:
 	double sl_ = 1, sr_ = 1, sw_ = 1;
 };
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

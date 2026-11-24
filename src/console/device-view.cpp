@@ -1,11 +1,11 @@
 /*
-Church Control: the Mixing Console's rack and device windows.
+Studio Mixer: the Mixing Console's rack and device windows.
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 
 #include "device-view.hpp"
 
-#include "../church-style.hpp"
+#include "../mixer-style.hpp"
 #include "../dsp/compressor.hpp"
 #include "../dsp/eq8.hpp"
 #include "../presets/preset-menu.hpp"
@@ -28,7 +28,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include <algorithm>
 #include <cmath>
 
-namespace church::console {
+namespace studiomixer::console {
 
 namespace {
 
@@ -350,7 +350,7 @@ DeviceWindow::DeviceWindow(std::shared_ptr<dsp::Device> device, const QString &s
 	: QWidget(parent, Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
 	  device_(std::move(device))
 {
-	setObjectName("churchDeviceWindow");
+	setObjectName("studioMixerDeviceWindow");
 	setAttribute(Qt::WA_StyledBackground, true);
 	setAttribute(Qt::WA_DeleteOnClose, true);
 	setStyleSheet(consoleStyle());
@@ -374,7 +374,7 @@ DeviceWindow::DeviceWindow(std::shared_ptr<dsp::Device> device, const QString &s
 	head->addStretch(1);
 	/* This effect's presets: its settings saved by name, for any track. */
 	auto *presetButton = new MenuButton(text("Preset.Menu"), this);
-	presetButton->setObjectName("churchEffectPresets");
+	presetButton->setObjectName("studioMixerEffectPresets");
 	presetButton->setProperty("console", "toolbar");
 	presetButton->setIcon(icon("preset", kText, 14));
 	presetButton->setIconSize(QSize(14, 14));
@@ -965,7 +965,7 @@ RackView::RackView(QWidget *parent) : QWidget(parent)
 	head->addWidget(title_);
 	head->addStretch(1);
 	presets_ = new MenuButton(text("Preset.Menu"), this);
-	presets_->setObjectName("churchRackPresets");
+	presets_->setObjectName("studioMixerRackPresets");
 	presets_->setProperty("console", "toolbar");
 	presets_->setIcon(icon("preset", kText, 14));
 	presets_->setIconSize(QSize(14, 14));
@@ -1151,4 +1151,4 @@ void RackView::tick()
 		p->tick();
 }
 
-} // namespace church::console
+} // namespace studiomixer::console

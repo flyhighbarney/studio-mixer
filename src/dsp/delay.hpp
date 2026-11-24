@@ -1,5 +1,5 @@
 /*
-Church Control: a stereo delay. Free or tempo-synced time per side, Link,
+Studio Mixer: a stereo delay. Free or tempo-synced time per side, Link,
 Offset, feedback through a band-pass in the loop, Ping Pong, an LFO on time
 and filter, Repitch / Fade / Jump time changes, Freeze. Design notes:
 audio-lab/devices/delay/README.md.
@@ -10,7 +10,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include "biquad.hpp"
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 class Delay : public Device {
 public:
@@ -52,4 +52,4 @@ private:
 	int coefCountdown_ = 0;
 };
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

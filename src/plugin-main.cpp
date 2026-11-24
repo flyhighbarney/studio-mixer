@@ -33,7 +33,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "wasapi/channel-capture.hpp"
 #include "console/console.hpp"
 #include "console/console-window.hpp"
-#include "church-style.hpp"
+#include "mixer-style.hpp"
 #include "hub.hpp"
 #include "presets/remote.hpp"
 
@@ -47,9 +47,9 @@ MODULE_EXPORT const char *obs_module_description(void)
 
 namespace {
 
-using church::console::Console;
-using church::console::ConsoleWindow;
-using church::console::Strip;
+using studiomixer::console::Console;
+using studiomixer::console::ConsoleWindow;
+using studiomixer::console::Strip;
 
 /* Studio UI's top bar and layouts reach the console through these, so
    neither plugin needs the other. */
@@ -98,11 +98,11 @@ void toolsOpen(void *)
 bool obs_module_load(void)
 {
 	Hub::instance()->start();
-	church::loadFonts();
-	church::installPointer();
+	studiomixer::loadFonts();
+	studiomixer::installPointer();
 
-	church::console::initConsoleWindow();
-	church::console::initConsole();
+	studiomixer::console::initConsoleWindow();
+	studiomixer::console::initConsole();
 
 	proc_handler_t *ph = obs_get_proc_handler();
 	proc_handler_add(ph, "void studio_mixer_set_open(in bool open)", procSetOpen, nullptr);
@@ -115,10 +115,10 @@ bool obs_module_load(void)
 
 	QObject::connect(Hub::instance(), &Hub::frontendEvent, Hub::instance(), [](int event) {
 		if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING)
-			church::console::openSavedInterface();
+			studiomixer::console::openSavedInterface();
 		else if (event == OBS_FRONTEND_EVENT_EXIT) {
-			church::presets::unregisterRemote();
-			church::asio::Host::instance()->close();
+			studiomixer::presets::unregisterRemote();
+			studiomixer::asio::Host::instance()->close();
 		}
 	});
 
@@ -129,14 +129,14 @@ bool obs_module_load(void)
 void obs_module_post_load(void)
 {
 	/* obs-websocket may load after this plugin: its vendor API only now. */
-	church::presets::registerRemote();
+	studiomixer::presets::registerRemote();
 }
 
 void obs_module_unload(void)
 {
-	church::asio::Host::instance()->close();
-	church::channels::shutdown();
-	church::console::shutdownConsole();
+	studiomixer::asio::Host::instance()->close();
+	studiomixer::channels::shutdown();
+	studiomixer::console::shutdownConsole();
 	Hub::instance()->stop();
 	obs_log(LOG_INFO, "plugin unloaded");
 }

@@ -1,5 +1,5 @@
 /*
-Church Control: lookahead limiter.
+Studio Mixer: lookahead limiter.
 
 How the ceiling is guaranteed: each sample's target gain is ceiling / peak.
 H = the minimum target over the last L+1 samples; it rises only at the
@@ -13,7 +13,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include <algorithm>
 
-namespace church::dsp {
+namespace studiomixer::dsp {
 
 namespace {
 
@@ -249,4 +249,4 @@ void Limiter::render(float *left, float *right, int frames)
 	meter[1].store(static_cast<float>(gainToDb(peakOut)));
 }
 
-} // namespace church::dsp
+} // namespace studiomixer::dsp

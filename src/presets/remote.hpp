@@ -9,11 +9,11 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #pragma once
 
-namespace church::presets {
+namespace studiomixer::presets {
 
 /* After every module has loaded (obs-websocket may load after us). */
 void registerRemote();
 /* At OBS_FRONTEND_EVENT_EXIT, while obs-websocket is still there. */
 void unregisterRemote();
 
-} // namespace church::presets
+} // namespace studiomixer::presets
