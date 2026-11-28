@@ -47,14 +47,30 @@ target_sources(
     src/interface/audio-interface.hpp
     src/interface/audio-settings.cpp
     src/interface/audio-settings.hpp
+    src/analysis/analyzer.cpp
+    src/analysis/analyzer.hpp
+    src/analysis/roles.cpp
+    src/analysis/roles.hpp
+    src/stems/stem-player.cpp
+    src/stems/stem-player.hpp
     src/mixer-style.cpp
     src/mixer-style.hpp
     src/console/console-window.cpp
     src/console/console-window.hpp
+    src/console/automation.cpp
+    src/console/automation.hpp
+    src/console/plan-limits.hpp
     src/console/console.cpp
     src/console/console.hpp
     src/console/device-view.cpp
     src/console/device-view.hpp
+    src/console/effect-views.cpp
+    src/console/auto-mix.cpp
+    src/console/auto-mix.hpp
+    src/console/label-logic.hpp
+    src/console/role-icons.cpp
+    src/console/role-icons.hpp
+    src/console/effect-views.hpp
     src/console/hosted-device.hpp
     src/console/obs-filter-device.cpp
     src/console/obs-filter-device.hpp
@@ -74,6 +90,15 @@ target_sources(
     src/dsp/reverb.cpp
     src/dsp/reverb.hpp
     src/dsp/utility.hpp
+    src/dsp/air.hpp
+    src/dsp/saturation.hpp
+    src/dsp/dyneq.hpp
+    src/dsp/deesser.hpp
+    src/dsp/gate.hpp
+    src/dsp/imager.hpp
+    src/dsp/resonance.hpp
+    src/dsp/tape.hpp
+    src/dsp/denoise.hpp
     src/hub.cpp
     src/hub.hpp
     src/motion.cpp
@@ -178,3 +203,26 @@ if(OS_WINDOWS)
 endif()
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+
+# The Auto Mix tools (tools/automix) ship in the plug-in's data folder as automix/: the desk's Autopilot and
+# Copilot buttons run them with Python (src/console/auto-mix.cpp). Tests and caches stay out.
+install(
+  DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tools/automix/"
+  DESTINATION "${CMAKE_PROJECT_NAME}/data/automix"
+  FILES_MATCHING
+  PATTERN "*.py"
+  PATTERN "*.json"
+  PATTERN "test_*" EXCLUDE
+  PATTERN "__pycache__" EXCLUDE
+)
+file(GLOB _automix_files "${CMAKE_CURRENT_SOURCE_DIR}/tools/automix/*.py" "${CMAKE_CURRENT_SOURCE_DIR}/tools/automix/*.json")
+list(FILTER _automix_files EXCLUDE REGEX "/test_[^/]*$")
+add_custom_command(
+  TARGET ${CMAKE_PROJECT_NAME}
+  POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/rundir/$<CONFIG>/${CMAKE_PROJECT_NAME}/automix"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_automix_files}
+          "${CMAKE_CURRENT_BINARY_DIR}/rundir/$<CONFIG>/${CMAKE_PROJECT_NAME}/automix"
+  COMMENT "Copy the Auto Mix tools to rundir"
+  VERBATIM
+)

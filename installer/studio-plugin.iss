@@ -28,11 +28,11 @@
 ; Built with the ASIO SDK under its GPLv3 option, so the plugin is GPLv3.
 #define License "..\LICENSE-GPL-3.0.txt"
 #define What "the Studio Mixer plugin (the Sound Desk)"
-#define Website "https://github.com/flyhighbarney/church-studio-mixing-console"
+#define Website "https://github.com/flyhighbarney/studio-mixer"
 
 ; The plugin is built against OBS 31.1.1 and its Qt 6.8.
 #define MinObs "31.1"
-#define TestedObs "32.2"
+#define TestedObs "33.0"
 
 [Setup]
 AppId={#AppGuid}

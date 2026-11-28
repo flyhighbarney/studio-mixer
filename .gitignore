@@ -11,8 +11,9 @@
 !/installer
 /installer/output/
 /installer/work/
+/installer/vendor/
 !LICENSE-GPL-3.0.txt
-# dsp-render: the console's devices offline, for audio-lab (build it outside the repo)
+# dsp-render: the console's devices offline, for offline measurements (build it outside the repo)
 !/tools
 /tools/**/build*/
 # Bug tests: tests/run-tests.ps1
@@ -34,3 +35,7 @@
 
 # Exclude CMake build number cache
 /cmake/.CMakeBuildNumber
+
+# Python bytecode (tools/automix)
+__pycache__/
+*.pyc

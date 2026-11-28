@@ -5,10 +5,25 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include "widgets.hpp"
 
+#include "automation.hpp"
 #include "console.hpp"
 #include "../mixer-style.hpp"
+#include "../analysis/roles.hpp"
+#include "../presets/preset-menu.hpp"
+#include "label-logic.hpp"
+#include "role-icons.hpp"
+
+#include <obs-frontend-api.h>
+#include <util/config-file.h>
 
 #include <QComboBox>
+#include <QFrame>
+#include <QGridLayout>
+#include <QGuiApplication>
+#include <QHBoxLayout>
+#include <QPointer>
+#include <QScreen>
+#include <QToolButton>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
@@ -141,11 +156,25 @@ void Knob::setColor(const QColor &color)
 	update();
 }
 
-void Knob::setValue(double v)
+void Knob::setValue(double v, bool announce)
 {
 	value_ = std::clamp(v, info_.min, info_.max);
-	setAccessibleDescription(formatValue(info_, value_));
+	/* A glide's steps move the dial only; its words follow when it ends. */
+	if (announce || !announced_) {
+		setAccessibleDescription(formatValue(info_, value_));
+		announced_ = announce;
+	}
 	setToolTip(QString::fromStdString(info_.name) + ": " + formatValue(info_, value_));
+	update();
+}
+
+void Knob::setCompact(bool compact)
+{
+	if (compact == compact_)
+		return;
+	compact_ = compact;
+	setMinimumSize(sizeHint());
+	updateGeometry();
 	update();
 }
 
@@ -167,7 +196,7 @@ void Knob::paintEvent(QPaintEvent *)
 {
 	QPainter p(this);
 	p.setRenderHint(QPainter::Antialiasing);
-	const int d = 32;
+	const int d = compact_ ? 26 : 32;
 	const QRectF dial((width() - d) / 2.0, 2, d, d);
 	const double pos = std::clamp(toPos(info_, value_), 0.0, 1.0);
 	/* 270° sweep from bottom left to bottom right; bipolar knobs fill from the middle. */
@@ -183,8 +212,15 @@ void Knob::paintEvent(QPaintEvent *)
 	const double angle = (225 - 270 * pos) * dsp::kPi / 180.0;
 	const QPointF c = dial.center();
 	p.setPen(QPen(kText, 2, Qt::SolidLine, Qt::RoundCap));
-	p.drawLine(c + QPointF(std::cos(angle) * 5, -std::sin(angle) * 5),
-		   c + QPointF(std::cos(angle) * 12, -std::sin(angle) * 12));
+	const double inner = compact_ ? 4 : 5, outer = compact_ ? 9.5 : 12;
+	p.drawLine(c + QPointF(std::cos(angle) * inner, -std::sin(angle) * inner),
+		   c + QPointF(std::cos(angle) * outer, -std::sin(angle) * outer));
+	if (compact_) {
+		/* Name and value live in the tooltip. */
+		if (hasFocus())
+			paintFocusRing(p, dial.adjusted(-1, -1, 1, 1), d / 2.0 + 1);
+		return;
+	}
 
 	QFont f = font();
 	f.setPixelSize(kTextCaption);
@@ -292,16 +328,20 @@ float Fader::posToDb(double pos)
 	return db <= kSilentDb ? kSilentDb - 1.0f : std::min(db, kMaxDb);
 }
 
-void Fader::setDb(float db)
+void Fader::setDb(float db, bool announce)
 {
 	db = std::min(db, kMaxDb);
 	/* The strips set it again every few ticks; only a change is news (each
-	   description set is an event for screen readers). */
-	if (db == db_ && !toolTip().isEmpty())
+	   description set is an event for screen readers). A glide's steps pass
+	   announce false: the words are set once, when it ends. */
+	if (db == db_ && !toolTip().isEmpty() && (announced_ || !announce))
 		return;
 	db_ = db;
 	const QString value = dbText(db_);
-	setAccessibleDescription(value);
+	if (announce || !announced_) {
+		setAccessibleDescription(value);
+		announced_ = announce;
+	}
 	setToolTip(value);
 	update();
 }
@@ -527,6 +567,76 @@ void Fader::keyPressEvent(QKeyEvent *e)
 	}
 }
 
+/* ---------------------------------------------------------------- strips' helpers */
+
+int stripWidth(Density density)
+{
+	switch (density) {
+	case Density::Small:
+		return 60;
+	case Density::Compact:
+		return 80;
+	case Density::Expanded:
+		break;
+	}
+	return kStripWidth;
+}
+
+const char *densityId(Density density)
+{
+	return density == Density::Small ? "small" : density == Density::Compact ? "compact" : "expanded";
+}
+
+Density densityFromId(const QString &id)
+{
+	return id == QLatin1String("small")     ? Density::Small
+	       : id == QLatin1String("compact") ? Density::Compact
+						: Density::Expanded;
+}
+
+void deviceTouchedByOperator(const dsp::Device *device)
+{
+	Strip *strip = nullptr;
+	int position = -1;
+	if (device && presets::locate(device, &strip, &position))
+		Console::instance()->operatorTouchedDevice(strip, position);
+}
+
+QString stripSinger(const Strip *strip)
+{
+	return strip ? Automation::instance()->singer(strip->id) : QString();
+}
+
+void setStripSinger(const Strip *strip, const QString &singer)
+{
+	if (strip)
+		Automation::instance()->setSinger(strip->id, singer.trimmed());
+}
+
+ElidedLabel::ElidedLabel(const QString &full, QWidget *parent) : QLabel(parent)
+{
+	setFullText(full);
+}
+
+void ElidedLabel::setFullText(const QString &full)
+{
+	full_ = full;
+	setToolTip(full);
+	setAccessibleName(full);
+	fit();
+}
+
+void ElidedLabel::resizeEvent(QResizeEvent *e)
+{
+	QLabel::resizeEvent(e);
+	fit();
+}
+
+void ElidedLabel::fit()
+{
+	setText(fontMetrics().elidedText(full_, Qt::ElideRight, std::max(0, width())));
+}
+
 /* ---------------------------------------------------------------- ReductionMeter */
 
 void ReductionMeter::setReduction(float db)
@@ -576,6 +686,218 @@ QPushButton *powerButton(QWidget *parent)
 	return b;
 }
 
+/* ---------------------------------------------------------------- role label */
+
+namespace {
+
+/* The picker: a grid of every role's icon with its name, the current one outlined, and "No label". */
+class RolePicker : public QFrame {
+public:
+	RolePicker(QWidget *anchor, const QString &current, std::function<void(const QString &)> chosen)
+		: QFrame(anchor, Qt::Popup)
+	{
+		setAttribute(Qt::WA_DeleteOnClose, true);
+		setProperty("console", "popover");
+		setAccessibleName(text("Role.Picker"));
+		auto *outer = new QVBoxLayout(this);
+		outer->setContentsMargins(8, 8, 8, 8);
+		auto *grid = new QGridLayout();
+		grid->setSpacing(4);
+		outer->addLayout(grid);
+		int n = 0;
+		QToolButton *focus = nullptr;
+		auto add = [&](const QString &id, const QString &fullName, const QString &tip) {
+			auto *b = new QToolButton(this);
+			b->setProperty("console", "rolepick");
+			b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+			b->setIcon(roleIcon(id, 32, roleFamilyColor(id)));
+			b->setIconSize(QSize(32, 32));
+			b->setFixedSize(100, 66);
+			b->setCheckable(true);
+			b->setChecked(id == current);
+			b->setFocusPolicy(Qt::StrongFocus);
+			b->installEventFilter(this); /* the arrow keys move between the icons */
+			buttons_.append(b);
+			const QString shortName = fullName.section(QStringLiteral(" ("), 0, 0);
+			b->setText(b->fontMetrics().elidedText(shortName, Qt::ElideRight, 92));
+			b->setToolTip(tip);
+			b->setAccessibleName(fullName);
+			if (id == current || (!focus && n == 0))
+				focus = b;
+			/* The callback is copied first: this popup is deleted once it has closed. */
+			connect(b, &QToolButton::clicked, this, [this, id, chosen]() {
+				auto pick = chosen;
+				close();
+				if (pick)
+					pick(id);
+			});
+			grid->addWidget(b, n / kColumns, n % kColumns);
+			++n;
+		};
+		for (const analysis::Role &r : analysis::roles()) {
+			const QString id = QString::fromLatin1(r.id);
+			const QString name = analysis::roleName(id);
+			add(id, name, QStringLiteral("%1 (%2)").arg(name, QString::fromLatin1(r.tag)));
+		}
+		add(QString(), text("Role.NoLabel"), text("Role.TipNone"));
+		first_ = focus;
+	}
+
+protected:
+	void showEvent(QShowEvent *e) override
+	{
+		QFrame::showEvent(e);
+		if (first_)
+			first_->setFocus(Qt::PopupFocusReason);
+	}
+
+	/* Arrow keys, Home and End only move the focus between the icons (pickerMove, tested offline); Space and Enter
+	   choose the icon that has it. Tab still walks the icons in order. */
+	bool eventFilter(QObject *o, QEvent *e) override
+	{
+		if (e->type() != QEvent::KeyPress)
+			return QFrame::eventFilter(o, e);
+		auto *k = static_cast<QKeyEvent *>(e);
+		auto *b = qobject_cast<QToolButton *>(o);
+		const int at = b ? static_cast<int>(buttons_.indexOf(b)) : -1;
+		if (at < 0 || (k->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)))
+			return QFrame::eventFilter(o, e);
+		PickerKey move;
+		switch (k->key()) {
+		case Qt::Key_Left:
+			move = PickerKey::Left;
+			break;
+		case Qt::Key_Right:
+			move = PickerKey::Right;
+			break;
+		case Qt::Key_Up:
+			move = PickerKey::Up;
+			break;
+		case Qt::Key_Down:
+			move = PickerKey::Down;
+			break;
+		case Qt::Key_Home:
+			move = PickerKey::Home;
+			break;
+		case Qt::Key_End:
+			move = PickerKey::End;
+			break;
+		case Qt::Key_Return:
+		case Qt::Key_Enter:
+			b->click(); /* a tool button only answers Space by itself */
+			return true;
+		default:
+			return QFrame::eventFilter(o, e);
+		}
+		const int to = pickerMove(at, static_cast<int>(buttons_.size()), kColumns, move);
+		if (to >= 0 && to != at)
+			buttons_[to]->setFocus(Qt::TabFocusReason);
+		return true;
+	}
+
+private:
+	static constexpr int kColumns = 5;
+	QList<QToolButton *> buttons_;
+	QPointer<QToolButton> first_;
+};
+
+QPixmap dimmed(const QPixmap &pm, qreal opacity)
+{
+	QPixmap out(pm.size());
+	out.setDevicePixelRatio(pm.devicePixelRatio());
+	out.fill(Qt::transparent);
+	QPainter p(&out);
+	p.setOpacity(opacity);
+	p.drawPixmap(0, 0, pm);
+	return out;
+}
+
+} // namespace
+
+RoleLabel::RoleLabel(int iconPx, QWidget *parent) : QWidget(parent), iconPx_(iconPx)
+{
+	auto *layout = new QHBoxLayout(this);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(2);
+	layout->addStretch(1);
+	button_ = new QPushButton(this);
+	button_->setProperty("console", "roleicon");
+	button_->setFocusPolicy(Qt::TabFocus);
+	button_->setCursor(Qt::PointingHandCursor);
+	button_->setIconSize(QSize(iconPx, iconPx));
+	button_->setFixedSize(iconPx + 8, iconPx + 8);
+	connect(button_, &QPushButton::clicked, this, [this]() { openPicker(); });
+	layout->addWidget(button_);
+	accept_ = new QPushButton(QStringLiteral("✓"), this);
+	accept_->setProperty("console", "roleaccept");
+	accept_->setFocusPolicy(Qt::TabFocus);
+	accept_->setCursor(Qt::PointingHandCursor);
+	accept_->hide();
+	connect(accept_, &QPushButton::clicked, this, [this]() {
+		/* The suggestion is what the icon shows: its id is kept in the property. */
+		const QString suggested = accept_->property("suggestion").toString();
+		if (!suggested.isEmpty() && onPick)
+			onPick(suggested);
+	});
+	layout->addWidget(accept_);
+	pin_ = new QLabel(text("Role.Pin"), this);
+	pin_->setProperty("console", "caption");
+	pin_->setToolTip(text("Role.PinTip"));
+	pin_->hide();
+	layout->addWidget(pin_);
+	layout->addStretch(1);
+}
+
+void RoleLabel::setLabel(const QString &role, const QString &suggestion)
+{
+	role_ = role;
+	const LabelShow show = planStripLabel(role, suggestion);
+	const QString shown = show == LabelShow::Suggested ? suggestion : role;
+	QPixmap pm = roleIconPixmap(shown, iconPx_, roleFamilyColor(shown));
+	if (show == LabelShow::Suggested)
+		pm = dimmed(pm, 0.5);
+	button_->setIcon(QIcon(pm));
+	QString name, tip;
+	if (show == LabelShow::Set) {
+		const QString roleName = analysis::roleName(role);
+		name = text("Role.ChangeLabel").arg(roleName);
+		tip = analysis::isHandsOffRole(role) ? text("Role.TipHandsOff").arg(roleName)
+						     : text("Role.TipSet").arg(roleName, analysis::roleTag(role));
+	} else if (show == LabelShow::Suggested) {
+		const QString suggestedName = analysis::roleName(suggestion);
+		name = text("Role.ChangeLabel").arg(text("Role.NoLabel"));
+		tip = text("Role.TipSuggest").arg(suggestedName);
+		accept_->setToolTip(text("Role.Accept").arg(suggestedName));
+		accept_->setAccessibleName(text("Role.AcceptName").arg(suggestedName));
+	} else {
+		name = text("Role.ChangeLabel").arg(text("Role.NoLabel"));
+		tip = text("Role.TipNone");
+	}
+	accept_->setProperty("suggestion", show == LabelShow::Suggested ? suggestion : QString());
+	accept_->setVisible(show == LabelShow::Suggested);
+	pin_->setVisible(show == LabelShow::Set && analysis::isHandsOffRole(role));
+	button_->setToolTip(tip);
+	button_->setAccessibleName(name);
+	button_->setAccessibleDescription(tip);
+}
+
+void RoleLabel::openPicker()
+{
+	auto *picker = new RolePicker(button_, role_, [this](const QString &id) {
+		if (onPick)
+			onPick(id);
+	});
+	picker->adjustSize();
+	QPoint at = button_->mapToGlobal(QPoint(0, button_->height() + 4));
+	const QScreen *scr = QGuiApplication::screenAt(at);
+	const QRect screen = scr ? scr->availableGeometry() : QRect(0, 0, 1920, 1080);
+	at.setX(std::clamp(at.x(), screen.left(), std::max(screen.left(), screen.right() - picker->width())));
+	if (at.y() + picker->height() > screen.bottom())
+		at.setY(std::max(screen.top(), button_->mapToGlobal(QPoint(0, 0)).y() - picker->height() - 4));
+	picker->move(at);
+	picker->show();
+}
+
 /* ---------------------------------------------------------------- params */
 
 namespace {
@@ -623,11 +945,11 @@ public:
 		refresh();
 	}
 
-	void refresh()
+	void refresh(bool announce = true)
 	{
 		const double v = device_->get(index_);
 		if (knob_)
-			knob_->setValue(v);
+			knob_->setValue(v, announce);
 		if (combo_) {
 			const QSignalBlocker block(combo_);
 			combo_->setCurrentIndex(static_cast<int>(std::lround(v - device_->params()[index_].min)));
@@ -642,6 +964,7 @@ private:
 	void set(double v)
 	{
 		device_->set(index_, v);
+		deviceTouchedByOperator(device_.get());
 		Console::instance()->touched();
 		if (onChange_)
 			onChange_();
@@ -663,10 +986,10 @@ QWidget *paramControl(const std::shared_ptr<dsp::Device> &device, size_t index, 
 	return new ParamControl(device, index, parent, std::move(onChange));
 }
 
-void refreshParamControl(QWidget *control)
+void refreshParamControl(QWidget *control, bool announce)
 {
 	if (auto *p = dynamic_cast<ParamControl *>(control))
-		p->refresh();
+		p->refresh(announce);
 }
 
 QString consoleStyle()
@@ -741,6 +1064,44 @@ QScrollBar:vertical { width: 10px; background: transparent; }
 QScrollBar::handle:vertical { background: @hover; border-radius: 5px; min-height: @controlL; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px; }
+QPushButton[console="toolbar"]:checked { background: @blue; color: @ink; }
+QPushButton[console="toolbar"]:checked:hover { background: @blueHover; }
+QPushButton[console="toolbar"]:checked:pressed { background: @bluePressed; }
+QPushButton[console="toolbar"]:checked:focus { border-color: @ink; }
+/* The Auto Mix switch: radio buttons (one Tab stop, arrows, "n of 3" for a screen reader) that look like
+   the toolbar's toggle buttons, without the radio dot. */
+QRadioButton[console="mode"] { background: @control; border: 2px solid transparent; border-radius: @rControl; padding: 0px 10px 0px 8px; font-size: @tBody; min-height: @innerM; spacing: 0px; }
+QRadioButton[console="mode"]::indicator { width: 0px; height: 0px; }
+QRadioButton[console="mode"]:hover { background: @hover; }
+QRadioButton[console="mode"]:pressed { background: @panel; }
+QRadioButton[console="mode"]:checked { background: @blue; color: @ink; }
+QRadioButton[console="mode"]:checked:hover { background: @blueHover; }
+QRadioButton[console="mode"]:checked:pressed { background: @bluePressed; }
+QRadioButton[console="mode"]:focus { border-color: @blue; }
+QRadioButton[console="mode"]:checked:focus { border-color: @ink; }
+QFrame[console="popover"] { background: @card; border: 1px solid @hover; border-radius: @rCard; }
+QLabel[console="dot"] { border-radius: 4px; }
+QLabel[console="dot"][dot="mute"] { background: @live; }
+QLabel[console="dot"][dot="solo"] { background: @blue; }
+QPushButton[console="dot"] { border: none; border-radius: 5px; padding: 0px; min-height: 0px; min-width: 0px; }
+QPushButton[console="dot"][dot="mute"] { background: @live; }
+QPushButton[console="dot"][dot="solo"] { background: @blue; }
+QPushButton[console="dot"]:hover { background: @text; }
+QPushButton[console="dot"]:focus { border: 2px solid @ink; }
+QPushButton[console="roleicon"] { background: transparent; border: 2px solid transparent; border-radius: 6px; padding: 0px; min-height: 0px; min-width: 0px; }
+QPushButton[console="roleicon"]:hover { background: @hover; }
+QPushButton[console="roleicon"]:pressed { background: @panel; }
+QPushButton[console="roleicon"]:focus { border-color: @blue; }
+QPushButton[console="roleaccept"] { background: @blue; color: @ink; border: 2px solid transparent; border-radius: 10px; padding: 0px; min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px; font-size: @tMeta; font-weight: 700; }
+QPushButton[console="roleaccept"]:hover { background: @blueHover; }
+QPushButton[console="roleaccept"]:pressed { background: @bluePressed; }
+QPushButton[console="roleaccept"]:focus { border-color: @text; }
+QToolButton[console="rolepick"] { background: transparent; border: 2px solid transparent; border-radius: @rControl; font-size: @tMeta; padding: 2px; }
+QToolButton[console="rolepick"]:hover { background: @hover; }
+QToolButton[console="rolepick"]:checked { background: @control; border-color: @blue; }
+QToolButton[console="rolepick"]:focus { border-color: @text; }
+QProgressBar { background: @control; border: none; border-radius: 2px; }
+QProgressBar::chunk { background: @blue; border-radius: 2px; }
 QMenu { background: @card; color: @text; border: 1px solid @hover; }
 QMenu::item:selected { background: @blue; color: @ink; }
 )"));

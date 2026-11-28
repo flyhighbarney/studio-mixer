@@ -17,6 +17,11 @@ namespace studiomixer::console {
 
 class HostedDevice : public dsp::Device {
 public:
+	/* Someone else's code can't be rendered twice in a block, so switching it
+	   on or off is instant, and its latency reports jitter or change mid-
+	   stream: the console lines up with a change only when it holds. */
+	bool alwaysProcesses() const override { return false; }
+	bool latencyJitters() const override { return true; }
 	/* What hosts it: "VST 2.x Plug-in", "VST 3 plug-in", an OBS filter's name. */
 	virtual QString typeName() const = 0;
 	/* The plug-in it runs, or empty while none is chosen. */

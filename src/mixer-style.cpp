@@ -259,6 +259,7 @@ const char *iconPath(const char *name)
 		{"chat", "M21 12a8 8 0 0 1-11.8 7L3 21l2-6A8 8 0 1 1 21 12Z"},
 		{"monitor", "M3 4h18v12H3zM8 20h8M12 16v4"},
 		{"play", "M7 5l12 7-12 7Z"},
+		{"loop", "M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"},
 		{"layers", "M12 3l9 5-9 5-9-5ZM3 13l9 5 9-5"},
 		{"square", "M5 5h14v14H5z"},
 		{"mixer", "M5 21v-7M5 10V3M12 21v-9M12 8V3M19 21v-5M19 12V3M2 14h6M9 8h6M16 16h6"},

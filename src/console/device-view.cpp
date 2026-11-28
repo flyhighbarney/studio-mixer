@@ -6,15 +6,26 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 #include "device-view.hpp"
 
 #include "../mixer-style.hpp"
+#include "../motion.hpp"
 #include "../dsp/compressor.hpp"
+#include "automation.hpp"
 #include "../dsp/eq8.hpp"
+#include "effect-views.hpp"
 #include "../presets/preset-menu.hpp"
 #include "../protection.hpp"
 #include "obs-filter-device.hpp"
 #include "vst3-device.hpp"
 
+#include <QApplication>
 #include <QComboBox>
 #include <QContextMenuEvent>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QTimer>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QMenu>
@@ -31,6 +42,11 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 namespace studiomixer::console {
 
 namespace {
+/* Devices whose meter[0] is a gain reduction in dB, drawn as a bar. */
+bool showsReduction(const std::string &type)
+{
+	return type == "compressor" || type == "limiter" || type == "gate" || type == "deesser" || type == "resonance";
+}
 
 constexpr double kMinHz = 20, kMaxHz = 20000, kRangeDb = 18;
 const QColor kGrid{0x24, 0x24, 0x24};
@@ -75,6 +91,68 @@ QString deviceTitle(const std::shared_ptr<dsp::Device> &device)
 
 /* ---------------------------------------------------------------- EqCurve */
 
+namespace {
+
+constexpr size_t kRtaFft = 4096;  /* 85 ms at 48 kHz: 11.7 Hz bins */
+constexpr int kRtaStep = 3;       /* px between drawn points */
+constexpr double kRtaTop = -6.0, kRtaBottom = -90.0; /* dBFS at the top and bottom edges */
+
+/* In-place radix-2 FFT (n a power of two). */
+void fft(std::vector<std::complex<float>> &a)
+{
+	const size_t n = a.size();
+	for (size_t i = 1, j = 0; i < n; ++i) {
+		size_t bit = n >> 1;
+		for (; j & bit; bit >>= 1)
+			j ^= bit;
+		j ^= bit;
+		if (i < j)
+			std::swap(a[i], a[j]);
+	}
+	for (size_t len = 2; len <= n; len <<= 1) {
+		const double ang = -2.0 * 3.14159265358979323846 / static_cast<double>(len);
+		const std::complex<float> wl(static_cast<float>(std::cos(ang)), static_cast<float>(std::sin(ang)));
+		for (size_t i = 0; i < n; i += len) {
+			std::complex<float> w(1.0f, 0.0f);
+			for (size_t k = 0; k < len / 2; ++k) {
+				const std::complex<float> u = a[i + k], v = a[i + k + len / 2] * w;
+				a[i + k] = u + v;
+				a[i + k + len / 2] = u - v;
+				w *= wl;
+			}
+		}
+	}
+}
+
+/* Mean-square power per bin (a full-scale sine sums to 0.5 over its bins). */
+std::vector<double> powerSpectrum(const std::vector<float> &x)
+{
+	const size_t n = x.size();
+	static std::vector<double> window;
+	if (window.size() != n) {
+		window.resize(n);
+		for (size_t i = 0; i < n; ++i)
+			window[i] = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(n));
+	}
+	double sumW = 0, sumW2 = 0;
+	for (double w : window)
+		sumW += w, sumW2 += w * w;
+	std::vector<std::complex<float>> a(n);
+	for (size_t i = 0; i < n; ++i)
+		a[i] = std::complex<float>(static_cast<float>(x[i] * window[i]), 0.0f);
+	fft(a);
+	std::vector<double> p(n / 2 + 1);
+	/* Power per bin normalised by the window's noise bandwidth, so summing
+	   bins over a band gives the band's mean-square level. */
+	const double norm = 2.0 / (sumW2 * static_cast<double>(n));
+	for (size_t k = 0; k <= n / 2; ++k)
+		p[k] = std::norm(a[k]) * norm;
+	(void)sumW;
+	return p;
+}
+
+} // namespace
+
 EqCurve::EqCurve(std::shared_ptr<dsp::Device> eq, bool interactive, QWidget *parent)
 	: QWidget(parent),
 	  device_(std::move(eq)),
@@ -84,6 +162,87 @@ EqCurve::EqCurve(std::shared_ptr<dsp::Device> eq, bool interactive, QWidget *par
 	setMouseTracking(interactive);
 	setCursor(interactive ? Qt::CrossCursor : Qt::PointingHandCursor);
 	setAccessibleName(text("Console.EqCurve"));
+	rtaTimer_.setInterval(50);
+	connect(&rtaTimer_, &QTimer::timeout, this, &EqCurve::measureRta);
+}
+
+void EqCurve::setRta(bool on)
+{
+	rtaOn_ = on;
+	watch(on && interactive_ && isVisible());
+	if (!on) {
+		rtaIn_.clear();
+		rtaOut_.clear();
+	}
+	update();
+}
+
+void EqCurve::watch(bool on)
+{
+	dsp::Eq8 *e = eq();
+	if (!e || on == watching_)
+		return;
+	watching_ = on;
+	e->watch(on);
+	if (on)
+		rtaTimer_.start();
+	else
+		rtaTimer_.stop();
+}
+
+void EqCurve::showEvent(QShowEvent *ev)
+{
+	QWidget::showEvent(ev);
+	watch(rtaOn_ && interactive_);
+}
+
+void EqCurve::hideEvent(QHideEvent *ev)
+{
+	watch(false);
+	QWidget::hideEvent(ev);
+}
+
+double EqCurve::rtaY(double dbfs) const
+{
+	return (kRtaTop - std::clamp(dbfs, kRtaBottom, kRtaTop)) / (kRtaTop - kRtaBottom) * (height() - 1);
+}
+
+void EqCurve::measureRta()
+{
+	dsp::Eq8 *e = eq();
+	if (!e || !e->latest(tapIn_, tapOut_, kRtaFft))
+		return;
+	const std::vector<double> pin = powerSpectrum(tapIn_), pout = powerSpectrum(tapOut_);
+	const double binHz = e->rate() / static_cast<double>(kRtaFft);
+	const int points = width() / kRtaStep + 1;
+	if (static_cast<int>(rtaIn_.size()) != points) {
+		rtaIn_.assign(static_cast<size_t>(points), kRtaBottom);
+		rtaOut_.assign(static_cast<size_t>(points), kRtaBottom);
+	}
+	const double half = std::pow(2.0, 1.0 / 12.0); /* each point: a band 1/6 octave wide */
+	for (int i = 0; i < points; ++i) {
+		const double hz = hzOf(i * kRtaStep);
+		const double lo = hz / half, hi = hz * half;
+		double si = 0, so = 0;
+		size_t k0 = static_cast<size_t>(std::ceil(lo / binHz)), k1 = static_cast<size_t>(std::floor(hi / binHz));
+		k0 = std::max<size_t>(k0, 1);
+		k1 = std::min(k1, pin.size() - 1);
+		if (k1 >= k0) {
+			for (size_t k = k0; k <= k1; ++k)
+				si += pin[k], so += pout[k];
+		} else {
+			/* Narrower than a bin (the low end): that bin's density times the band's width. */
+			const size_t k = std::clamp<size_t>(static_cast<size_t>(std::lround(hz / binHz)), 1, pin.size() - 1);
+			si = pin[k] * (hi - lo) / binHz, so = pout[k] * (hi - lo) / binHz;
+		}
+		const double di = si > 1e-12 ? 10 * std::log10(si) : kRtaBottom;
+		const double dout = so > 1e-12 ? 10 * std::log10(so) : kRtaBottom;
+		/* Up fast, down slow (about 10 dB a second), like a hardware RTA. */
+		auto smooth = [](double &s, double v) { s = v > s ? s + 0.6 * (v - s) : std::max(v, s - 0.5); };
+		smooth(rtaIn_[static_cast<size_t>(i)], di);
+		smooth(rtaOut_[static_cast<size_t>(i)], dout);
+	}
+	update();
 }
 
 dsp::Eq8 *EqCurve::eq() const
@@ -176,6 +335,53 @@ void EqCurve::paintEvent(QPaintEvent *)
 		}
 	}
 
+	/* The RTA behind the curve: In (before this EQ) as a grey area, Out
+	   (after it) as a blue line, on their own dBFS scale (right edge). */
+	if (interactive_ && rtaOn_ && !rtaIn_.empty()) {
+		auto path = [this](const std::vector<double> &v, bool closed) {
+			QPainterPath pp;
+			if (closed)
+				pp.moveTo(0, height());
+			for (size_t i = 0; i < v.size(); ++i) {
+				const QPointF pt(static_cast<double>(i) * kRtaStep, rtaY(v[i]));
+				if (i == 0 && !closed)
+					pp.moveTo(pt);
+				else
+					pp.lineTo(pt);
+			}
+			if (closed) {
+				pp.lineTo(static_cast<double>(v.size() - 1) * kRtaStep, height());
+				pp.closeSubpath();
+			}
+			return pp;
+		};
+		QColor inFill = kMuted;
+		inFill.setAlpha(55);
+		p.fillPath(path(rtaIn_, true), inFill);
+		QColor inLine = kMuted;
+		inLine.setAlpha(150);
+		p.setPen(QPen(inLine, 1.0));
+		p.drawPath(path(rtaIn_, false));
+		QColor outFill = kBlue;
+		outFill.setAlpha(40);
+		p.fillPath(path(rtaOut_, true), outFill);
+		p.setPen(QPen(kBlue, 1.6));
+		p.drawPath(path(rtaOut_, false));
+		/* Its scale on the right, and which is which. */
+		p.setPen(kGridText);
+		for (double dbfs : {-20.0, -40.0, -60.0, -80.0})
+			p.drawText(QPointF(width() - 46, rtaY(dbfs) - 2), QStringLiteral("%1 dBFS").arg(dbfs));
+		QFont lf = font();
+		lf.setPixelSize(kTextCaption);
+		p.setFont(lf);
+		const QRectF legend(width() - 150, 6, 144, 16);
+		p.setPen(kMuted);
+		p.drawText(legend, Qt::AlignLeft | Qt::AlignVCenter, text("Eq.RtaIn"));
+		p.setPen(kBlue);
+		p.drawText(legend, Qt::AlignRight | Qt::AlignVCenter, text("Eq.RtaOut"));
+		p.setFont(f);
+	}
+
 	/* The selected band on its own, shaded in its colour. */
 	if (selected_ >= 0 && e->get(dsp::Eq8::index(set_, selected_, dsp::Eq8::On)) > 0.5) {
 		QPainterPath area;
@@ -250,6 +456,7 @@ void EqCurve::mouseMoveEvent(QMouseEvent *ev)
 		e->set(dsp::Eq8::index(set_, b, dsp::Eq8::Gain), std::clamp(dbOf(ev->position().y()), -15.0, 15.0));
 	if (e->get(dsp::Eq8::index(set_, b, dsp::Eq8::On)) < 0.5)
 		e->set(dsp::Eq8::index(set_, b, dsp::Eq8::On), 1);
+	deviceTouchedByOperator(device_.get());
 	Console::instance()->touched();
 	emit edited();
 	update();
@@ -270,6 +477,7 @@ void EqCurve::mouseDoubleClickEvent(QMouseEvent *ev)
 	dsp::Eq8 *e = eq();
 	const auto oi = dsp::Eq8::index(set_, b, dsp::Eq8::On);
 	e->set(oi, e->get(oi) > 0.5 ? 0 : 1);
+	deviceTouchedByOperator(device_.get());
 	Console::instance()->touched();
 	emit edited();
 	update();
@@ -287,6 +495,7 @@ void EqCurve::wheelEvent(QWheelEvent *ev)
 	dsp::Eq8 *e = eq();
 	const auto qi = dsp::Eq8::index(set_, b, dsp::Eq8::Q);
 	e->set(qi, e->get(qi) * std::pow(1.12, ev->angleDelta().y() / 120.0));
+	deviceTouchedByOperator(device_.get());
 	Console::instance()->touched();
 	emit edited();
 	update();
@@ -365,6 +574,7 @@ DeviceWindow::DeviceWindow(std::shared_ptr<dsp::Device> device, const QString &s
 	power->setChecked(device_->on());
 	connect(power, &QPushButton::toggled, this, [this](bool on) {
 		device_->setOn(on);
+		deviceTouchedByOperator(device_.get());
 		Console::instance()->touched();
 	});
 	auto *title = new QLabel(deviceTitle(device_), this);
@@ -406,11 +616,25 @@ DeviceWindow::DeviceWindow(std::shared_ptr<dsp::Device> device, const QString &s
 
 void DeviceWindow::buildGeneric(QWidget *body)
 {
-	auto *outer = new QHBoxLayout(body);
+	/* An effect with its own display (Resonance, Air, Gate, Imager): it sits above the knobs. */
+	QWidget *rowHost = body;
+	if (EffectDisplay *display = makeEffectDisplay(device_, body)) {
+		auto *column = new QVBoxLayout(body);
+		column->setContentsMargins(0, 0, 0, 0);
+		column->setSpacing(10);
+		column->addWidget(display, 1);
+		rowHost = new QWidget(body);
+		column->addWidget(rowHost);
+		connect(display, &EffectDisplay::edited, this, [this]() {
+			for (QWidget *c : controls_)
+				refreshParamControl(c);
+		});
+	}
+	auto *outer = new QHBoxLayout(rowHost);
 	outer->setContentsMargins(0, 0, 0, 0);
 	outer->setSpacing(14);
 	const std::string type = device_->type();
-	if (type == "compressor" || type == "limiter") {
+	if (showsReduction(type)) {
 		auto *display = new QVBoxLayout();
 		auto *meters = new QHBoxLayout();
 		if (type == "compressor") {
@@ -533,11 +757,29 @@ void DeviceWindow::buildEq(QWidget *body)
 		if (i == static_cast<size_t>(dsp::Eq8::Mode))
 			top->addWidget(edit);
 	}
+	/* Character (Clean / Analog): after the bands in the parameter list, so
+	   saved desks keep their indexes; shown with the globals. */
+	{
+		QWidget *control = paramControl(device_, static_cast<size_t>(dsp::Eq8::kCharacterIndex), body, [this]() {
+			if (curve_)
+				curve_->update();
+		});
+		controls_.push_back(control);
+		top->addWidget(control);
+	}
 	top->addStretch(1);
+	/* The RTA (In before this EQ, Out after it) behind the curve. */
+	auto *rta = new QPushButton(text("Eq.Rta"), body);
+	rta->setCheckable(true);
+	rta->setChecked(true);
+	rta->setFocusPolicy(Qt::TabFocus);
+	rta->setToolTip(text("Eq.RtaTip"));
+	top->addWidget(rta);
 	layout->addLayout(top);
 
 	curve_ = new EqCurve(device_, true, body);
 	layout->addWidget(curve_, 1);
+	connect(rta, &QPushButton::toggled, curve_, &EqCurve::setRta);
 
 	/* Band picker and the picked band's controls. */
 	auto *bands = new QHBoxLayout();
@@ -742,11 +984,15 @@ DevicePanel::DevicePanel(Strip *strip, int position, bool compact, QWidget *pare
 			return;
 		}
 		device_->setOn(on);
+		deviceTouchedByOperator(device_.get());
 		setStyleProp(this, "off", !on);
 		Console::instance()->touched();
 	});
 	auto *title = new QPushButton(deviceTitle(device_), this);
 	title_ = title;
+	/* A drag can start on the name (a chip is nearly all name), and Alt+Left/Right moves the effect. */
+	title_->installEventFilter(this);
+	power_->installEventFilter(this);
 	title->setProperty("console", "route");
 	title->setFocusPolicy(Qt::TabFocus);
 	title->setToolTip(text("Console.OpenDeviceTip"));
@@ -761,7 +1007,7 @@ DevicePanel::DevicePanel(Strip *strip, int position, bool compact, QWidget *pare
 		row->setSpacing(4);
 		row->addWidget(power_);
 		row->addWidget(title, 1);
-		if (type == "compressor" || type == "limiter") {
+		if (showsReduction(type)) {
 			/* Its gain reduction, as a short bar beside the name. */
 			reduction_ = new ReductionMeter(this);
 			reduction_->setFixedSize(6, 20);
@@ -787,20 +1033,23 @@ DevicePanel::DevicePanel(Strip *strip, int position, bool compact, QWidget *pare
 		b->setFocusPolicy(Qt::TabFocus);
 		return b;
 	};
-	auto *left = tiny("left", text("Console.MoveLeft"));
-	auto *right = tiny("right", text("Console.MoveRight"));
+	auto *left = tiny("left", text("Console.MoveLeftTip"));
+	auto *right = tiny("right", text("Console.MoveRightTip"));
 	auto *remove = tiny("trash", text("Console.RemoveDevice"));
 	left->setEnabled(position > 0);
 	right->setEnabled(position + 1 < static_cast<int>(strip->rack.size()));
 	Strip *s = strip;
 	const int pos = position;
-	connect(left, &QPushButton::clicked, this, [s, pos]() {
-		if (!refuseIfLocked())
-			QTimer::singleShot(0, [s, pos]() { Console::instance()->moveDevice(s, pos, pos - 1); });
+	/* The arrows go through the rack's tryMove, like a drop: while live an effect with latency waits for
+	   the rack to rest (S9), and a run of the Autopilot ends. */
+	const QString stripId = strip->id;
+	connect(left, &QPushButton::clicked, this, [this, stripId, pos]() {
+		if (!refuseIfLocked() && rack_)
+			rack_->moveDevice(stripId, reinterpret_cast<quintptr>(device_.get()), pos - 1, false);
 	});
-	connect(right, &QPushButton::clicked, this, [s, pos]() {
-		if (!refuseIfLocked())
-			QTimer::singleShot(0, [s, pos]() { Console::instance()->moveDevice(s, pos, pos + 1); });
+	connect(right, &QPushButton::clicked, this, [this, stripId, pos]() {
+		if (!refuseIfLocked() && rack_)
+			rack_->moveDevice(stripId, reinterpret_cast<quintptr>(device_.get()), pos + 2, false);
 	});
 	connect(remove, &QPushButton::clicked, this, [s, pos]() {
 		if (!refuseIfLocked())
@@ -866,7 +1115,7 @@ DevicePanel::DevicePanel(Strip *strip, int position, bool compact, QWidget *pare
 		++n;
 	}
 	body->addLayout(grid);
-	if (type == "compressor" || type == "limiter") {
+	if (showsReduction(type)) {
 		reduction_ = new ReductionMeter(this);
 		reduction_->setFixedWidth(8);
 		body->addWidget(reduction_);
@@ -874,6 +1123,93 @@ DevicePanel::DevicePanel(Strip *strip, int position, bool compact, QWidget *pare
 	layout->addLayout(body, 1);
 	/* Never narrower than the head: power, the name and three buttons. */
 	setFixedWidth(std::max(176, columns * 58 + 18 + (reduction_ ? 12 : 0)));
+}
+
+namespace {
+constexpr const char *kDeviceMime = "application/x-studiomixer-device";
+/* The effect that was just moved by the keyboard keeps the focus through the rebuild. */
+} // namespace
+
+void DevicePanel::focusTitle()
+{
+	if (title_)
+		title_->setFocus(Qt::OtherFocusReason);
+}
+
+void DevicePanel::mousePressEvent(QMouseEvent *e)
+{
+	if (e->button() == Qt::LeftButton)
+		dragFrom_ = e->pos();
+	QFrame::mousePressEvent(e);
+}
+
+void DevicePanel::mouseMoveEvent(QMouseEvent *e)
+{
+	if ((e->buttons() & Qt::LeftButton) && (e->pos() - dragFrom_).manhattanLength() >= QApplication::startDragDistance())
+		startDrag();
+	else
+		QFrame::mouseMoveEvent(e);
+}
+
+bool DevicePanel::eventFilter(QObject *watched, QEvent *event)
+{
+	if (watched == title_ || watched == power_) {
+		if (event->type() == QEvent::MouseButtonPress) {
+			auto *me = static_cast<QMouseEvent *>(event);
+			if (me->button() == Qt::LeftButton)
+				dragFrom_ = mapFromGlobal(me->globalPosition().toPoint());
+		} else if (event->type() == QEvent::MouseMove && watched == title_) {
+			auto *me = static_cast<QMouseEvent *>(event);
+			if ((me->buttons() & Qt::LeftButton) &&
+			    (mapFromGlobal(me->globalPosition().toPoint()) - dragFrom_).manhattanLength() >=
+				    QApplication::startDragDistance()) {
+				startDrag();
+				return true;
+			}
+		} else if (event->type() == QEvent::KeyPress) {
+			/* Alt+Left / Alt+Right: the keyboard's way to reorder (a chip has no move buttons). */
+			auto *ke = static_cast<QKeyEvent *>(event);
+			if ((ke->modifiers() & Qt::AltModifier) && (ke->key() == Qt::Key_Left || ke->key() == Qt::Key_Right)) {
+				const int to = position_ + (ke->key() == Qt::Key_Left ? -1 : 1);
+				if (rack_ && strip_ && to >= 0 && to < static_cast<int>(strip_->rack.size()))
+					rack_->moveDevice(strip_->id, reinterpret_cast<quintptr>(device_.get()),
+							  ke->key() == Qt::Key_Left ? position_ - 1 : position_ + 2, true);
+				return true;
+			}
+		}
+	}
+	return QFrame::eventFilter(watched, event);
+}
+
+void DevicePanel::startDrag()
+{
+	if (dragging_ || !strip_ || !Console::instance()->contains(strip_))
+		return;
+	dragging_ = true;
+	Automation *automation = Automation::instance();
+	/* The window's rebuilds and remote structural requests wait until the drop is over. */
+	automation->setDragActive(true);
+	QPointer<DevicePanel> self(this);
+	QPointer<RackView> rack = rack_;
+	auto *mime = new QMimeData;
+	mime->setData(QString::fromLatin1(kDeviceMime),
+		      strip_->id.toUtf8() + '\n' + QByteArray::number(static_cast<qulonglong>(reinterpret_cast<quintptr>(device_.get()))));
+	auto *drag = new QDrag(this);
+	drag->setMimeData(mime);
+	QPixmap shot = grab();
+	if (shot.width() > 200)
+		shot = shot.scaledToWidth(200, Qt::SmoothTransformation);
+	drag->setPixmap(shot);
+	drag->setHotSpot(QPoint(shot.width() / 2, 12));
+	drag->exec(Qt::MoveAction);
+	automation->setDragActive(false);
+	if (self) {
+		self->dragging_ = false;
+		if (self->title_)
+			self->title_->setDown(false);
+	}
+	if (rack)
+		emit rack->dragFinished();
 }
 
 void DevicePanel::contextMenuEvent(QContextMenuEvent *event)
@@ -898,19 +1234,17 @@ void DevicePanel::contextMenuEvent(QContextMenuEvent *event)
 		return c->contains(s) && pos < static_cast<int>(s->rack.size()) &&
 		       s->rack[static_cast<size_t>(pos)] == device;
 	};
-	menu->addAction(text("Console.MoveLeft"), [s, pos, still]() {
-		if (!refuseIfLocked())
-			QTimer::singleShot(0, [s, pos, still]() {
-				if (still())
-					Console::instance()->moveDevice(s, pos, pos - 1);
-			});
+	/* Moving goes through the rack's tryMove (the live latency wait), like a drop. */
+	QPointer<RackView> rack = rack_;
+	const QString stripId = strip_->id;
+	const quintptr deviceId = reinterpret_cast<quintptr>(device.get());
+	menu->addAction(text("Console.MoveLeft") + QStringLiteral("\tAlt+Left"), [rack, stripId, deviceId, pos, still]() {
+		if (!refuseIfLocked() && rack && still())
+			rack->moveDevice(stripId, deviceId, pos - 1, false);
 	})->setEnabled(pos > 0);
-	menu->addAction(text("Console.MoveRight"), [s, pos, still]() {
-		if (!refuseIfLocked())
-			QTimer::singleShot(0, [s, pos, still]() {
-				if (still())
-					Console::instance()->moveDevice(s, pos, pos + 1);
-			});
+	menu->addAction(text("Console.MoveRight") + QStringLiteral("\tAlt+Right"), [rack, stripId, deviceId, pos, still]() {
+		if (!refuseIfLocked() && rack && still())
+			rack->moveDevice(stripId, deviceId, pos + 2, false);
 	})->setEnabled(pos + 1 < n);
 	menu->addSeparator();
 	menu->addAction(text("Console.RemoveDevice"), [s, pos, still]() {
@@ -924,17 +1258,19 @@ void DevicePanel::contextMenuEvent(QContextMenuEvent *event)
 	menu->popup(event->globalPos());
 }
 
-void DevicePanel::tick()
+void DevicePanel::tick(bool glide)
 {
-	/* Meters every frame; values another view may have changed, three times a second. */
+	/* Meters every frame; values another view may have changed, three times a second, and on
+	   every tick while something glides (every 200 ms with reduced motion). */
 	if (reduction_)
 		reduction_->setReduction(device_->meter[0].load());
-	if (++ticks_ % 10 != 0)
+	const int every = glide ? (motion::enabled() ? 1 : 6) : 10;
+	if (++ticks_ % every != 0)
 		return;
 	if (curve_)
 		curve_->update();
 	for (QWidget *c : controls_)
-		refreshParamControl(c);
+		refreshParamControl(c, !glide);
 	if (title_) {
 		/* A hosted plug-in chosen in OBS's dialog renames the panel. */
 		const QString t = deviceTitle(device_);
@@ -991,6 +1327,11 @@ RackView::RackView(QWidget *parent) : QWidget(parent)
 	rowLayout_->setSpacing(8);
 	scroll_->setWidget(row_);
 	layout->addWidget(scroll_);
+	/* Drops: only this rack takes them (a drop on another strip is refused in this version). */
+	setAcceptDrops(true);
+	dropLine_ = new QFrame(row_);
+	dropLine_->setStyleSheet(QStringLiteral("background: %1; border-radius: 1px;").arg(kBlue.name()));
+	dropLine_->hide();
 }
 
 void RackView::setMode(Mode mode)
@@ -1004,6 +1345,9 @@ void RackView::setMode(Mode mode)
 void RackView::setStrip(Strip *strip)
 {
 	strip_ = strip;
+	/* Not while a drag of one of its effects runs its own event loop: dragFinished() lets the window go on. */
+	if (Automation::instance()->dragActive())
+		return;
 	rebuild();
 }
 
@@ -1022,7 +1366,12 @@ void RackView::rebuild()
 	scroll_->setVerticalScrollBarPolicy(column ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
 	scroll_->setHorizontalScrollBarPolicy(column ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
 	panels_.clear();
+	dropLine_->hide();
 	while (QLayoutItem *item = rowLayout_->takeAt(0)) {
+		if (item->widget() == dropLine_) {
+			delete item;
+			continue;
+		}
 		if (QWidget *w = item->widget())
 			w->deleteLater();
 		delete item;
@@ -1035,7 +1384,16 @@ void RackView::rebuild()
 	title_->setText(text("Console.DevicesOf").arg(strip_->name));
 	for (int i = 0; i < static_cast<int>(strip_->rack.size()); ++i) {
 		auto *panel = new DevicePanel(strip_, i, compact, row_);
+		panel->setRack(this);
 		panels_.push_back(panel);
+		if (focusAfter_ && reinterpret_cast<quintptr>(panel->device()) == focusAfter_) {
+			focusAfter_ = 0;
+			QPointer<DevicePanel> p(panel);
+			QTimer::singleShot(0, this, [p]() {
+				if (p)
+					p->focusTitle();
+			});
+		}
 		rowLayout_->addWidget(panel);
 		if (!compact && i + 1 < static_cast<int>(strip_->rack.size())) {
 			/* The signal flows left to right (top to bottom when compact). */
@@ -1148,7 +1506,171 @@ void RackView::rebuild()
 void RackView::tick()
 {
 	for (DevicePanel *p : panels_)
-		p->tick();
+		p->tick(gliding_);
+}
+
+/* ---------------------------------------------------------------- drag and drop */
+
+bool RackView::ours(const QMimeData *mime, quintptr *device) const
+{
+	if (!strip_ || !mime || !mime->hasFormat(QString::fromLatin1(kDeviceMime)))
+		return false;
+	const QList<QByteArray> parts = mime->data(QString::fromLatin1(kDeviceMime)).split('\n');
+	if (parts.size() != 2 || QString::fromUtf8(parts[0]) != strip_->id)
+		return false;
+	bool ok = false;
+	const qulonglong v = parts[1].toULongLong(&ok);
+	if (!ok)
+		return false;
+	if (device)
+		*device = static_cast<quintptr>(v);
+	return true;
+}
+
+int RackView::slotAt(const QPoint &pos) const
+{
+	if (panels_.empty())
+		return 0;
+	const QPoint p = row_->mapFrom(this, pos);
+	const bool vertical = mode_ == Mode::ChipColumn;
+	for (size_t i = 0; i < panels_.size(); ++i) {
+		const QRect g = panels_[i]->geometry();
+		if ((vertical ? p.y() : p.x()) < (vertical ? g.center().y() : g.center().x()))
+			return static_cast<int>(i);
+	}
+	return static_cast<int>(panels_.size());
+}
+
+void RackView::showDropLine(int slot)
+{
+	if (panels_.empty() || slot < 0) {
+		hideDropLine();
+		return;
+	}
+	const bool vertical = mode_ == Mode::ChipColumn;
+	const size_t n = panels_.size();
+	const QRect first = panels_[std::min(static_cast<size_t>(slot), n - 1)]->geometry();
+	const QRect last = panels_[n - 1]->geometry();
+	if (vertical) {
+		const int y = slot < static_cast<int>(n) ? first.top() - 4 : last.bottom() + 3;
+		dropLine_->setGeometry(first.left(), y, first.width(), 3);
+	} else {
+		const int x = slot < static_cast<int>(n) ? first.left() - 5 : last.right() + 4;
+		dropLine_->setGeometry(x, first.top(), 3, first.height());
+	}
+	dropLine_->raise();
+	dropLine_->show();
+}
+
+void RackView::hideDropLine()
+{
+	dropLine_->hide();
+}
+
+void RackView::dragEnterEvent(QDragEnterEvent *e)
+{
+	quintptr device = 0;
+	if (!ours(e->mimeData(), &device)) {
+		e->ignore();
+		return;
+	}
+	e->acceptProposedAction();
+	showDropLine(slotAt(e->position().toPoint()));
+}
+
+void RackView::dragMoveEvent(QDragMoveEvent *e)
+{
+	quintptr device = 0;
+	if (!ours(e->mimeData(), &device)) {
+		e->ignore();
+		hideDropLine();
+		return;
+	}
+	e->acceptProposedAction();
+	showDropLine(slotAt(e->position().toPoint()));
+}
+
+void RackView::dragLeaveEvent(QDragLeaveEvent *e)
+{
+	hideDropLine();
+	e->accept();
+}
+
+void RackView::dropEvent(QDropEvent *e)
+{
+	hideDropLine();
+	quintptr device = 0;
+	if (!ours(e->mimeData(), &device) || !strip_) {
+		e->ignore();
+		return;
+	}
+	e->acceptProposedAction();
+	moveDevice(strip_->id, device, slotAt(e->position().toPoint()), false);
+}
+
+void RackView::moveDevice(const QString &stripId, quintptr device, int slot, bool keepFocus)
+{
+	if (keepFocus)
+		focusAfter_ = device;
+	/* After the drag's own event loop is over; the effect is looked up again then. */
+	QTimer::singleShot(0, this, [this, stripId, device, slot]() { tryMove(stripId, device, slot, 0); });
+}
+
+void RackView::tryMove(const QString &stripId, quintptr device, int slot, int tries)
+{
+	Automation *automation = Automation::instance();
+	if (automation->dragActive()) {
+		QTimer::singleShot(30, this, [this, stripId, device, slot, tries]() { tryMove(stripId, device, slot, tries); });
+		return;
+	}
+	Console *c = Console::instance();
+	Strip *s = c->byId(stripId);
+	if (!s || s != strip_) {
+		focusAfter_ = 0;
+		if (tries > 0)
+			automation->reportProgress(QStringLiteral("move"), text("Console.MoveCancelled"), -1.0,
+						   QStringLiteral("done"), false);
+		return; /* the strip went, or another one is shown now: the drop is cancelled */
+	}
+	int from = -1;
+	for (int i = 0; i < static_cast<int>(s->rack.size()); ++i)
+		if (reinterpret_cast<quintptr>(s->rack[static_cast<size_t>(i)].get()) == device)
+			from = i;
+	const int n = static_cast<int>(s->rack.size());
+	if (from < 0 || slot < 0 || slot > n) {
+		focusAfter_ = 0;
+		if (tries > 0)
+			automation->reportProgress(QStringLiteral("move"), text("Console.MoveCancelled"), -1.0,
+						   QStringLiteral("done"), false);
+		return; /* the effect is gone or moved: cancelled */
+	}
+	const int to = slot > from ? slot - 1 : slot;
+	if (to == from) {
+		focusAfter_ = 0;
+		return; /* the same place does nothing */
+	}
+	/* While live an effect with latency waits for the rack to rest, so nothing shifts under the stream (S9). */
+	if (c->live() && s->rack[static_cast<size_t>(from)]->latency() > 0 && !s->state->resting.load()) {
+		if (tries == 0)
+			automation->reportProgress(QStringLiteral("move"), text("Console.MoveWaits").arg(s->name), -1.0,
+						   QStringLiteral("working"), false);
+		if (tries < 240) {
+			QTimer::singleShot(250, this, [this, stripId, device, slot, tries]() { tryMove(stripId, device, slot, tries + 1); });
+		} else {
+			focusAfter_ = 0;
+			automation->reportProgress(QStringLiteral("move"), text("Console.MoveGaveUp"), -1.0,
+						   QStringLiteral("needs-you"), false);
+		}
+		return;
+	}
+	/* An Autopilot run ends here: its plan was made for the old order (S3, S6). */
+	if (automation->busy())
+		automation->revoke(QStringLiteral("An effect was moved"));
+	c->moveDevice(s, from, to);
+	/* A move that had to wait says it is done (kind "move": it is not a run, and has no Stop). */
+	if (tries > 0)
+		automation->reportProgress(QStringLiteral("move"), text("Console.MoveDone"), -1.0, QStringLiteral("done"),
+					   false);
 }
 
 } // namespace studiomixer::console

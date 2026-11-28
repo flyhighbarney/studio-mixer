@@ -34,6 +34,15 @@ constexpr int kTaps = 12;
 /* Early reflections: times (ms at Size 100 %) and gains, alternating sides. */
 constexpr double kTapMs[kTaps] = {5.3, 9.1, 13.7, 17.9, 23.3, 29.1, 34.7, 41.9, 49.3, 57.1, 66.7, 77.9};
 constexpr double kTapGain[kTaps] = {0.84, -0.71, 0.62, -0.55, 0.47, -0.41, 0.35, -0.30, 0.25, -0.21, 0.17, -0.14};
+/* Longest a line (or early tap) may be, so no read wraps round the buffer. */
+constexpr double kMaxLine = static_cast<double>(kLine) - 64.0;
+constexpr double kMaxPre = static_cast<double>(kPre) - 64.0;
+constexpr double kTypeFadeSec = 0.012; /* each way, when the type changes */
+/* Drum's gate: opens above this input level, holds and closes in times
+   scaled by Decay. */
+constexpr double kGateOpen = 0.003; /* about -50 dBFS */
+constexpr double kGateHoldPerSec = 0.04;
+constexpr double kGateFadePerSec = 0.02;
 
 } // namespace
 
@@ -44,6 +53,55 @@ double Reverb::Allpass::run(double x, double g)
 	buf[pos] = static_cast<float>(v);
 	pos = (pos + 1) % len;
 	return delayed - g * v;
+}
+
+/* Room, hall, plate, chamber and drum voicings. The numbers follow the
+   usual guidance for algorithmic reverbs (Dattorro, JAES 1997; Jot and
+   Chaigne 1991; Gardner 1992 on rooms): a room has short lines and dense early
+   reflections; a hall long lines, sparse early reflections, high diffusion and
+   a longer decay at low frequencies; a plate has no early reflections, very
+   high diffusion, a bright decay and fast build-up (short lines); a chamber is
+   medium, dense and a little dark; the drum type is a short bright plate whose
+   tail is gated by the input. Each multiplies what the knobs say. */
+Reverb::Voicing Reverb::voicingFor(int type)
+{
+	Voicing v;
+	switch (type) {
+	case Room:
+		v.lenScale = 0.6, v.decayMul = 0.4, v.lowMul = 1.0, v.highMul = 1.0, v.diffAdd = -0.05;
+		v.erGain = 1.4, v.erSpace = 0.6, v.modAdd = 0.0, v.tailGain = 1.0;
+		break;
+	case Hall:
+		v.lenScale = 1.5, v.decayMul = 1.15, v.lowMul = 1.3, v.highMul = 0.9, v.diffAdd = 0.08;
+		v.erGain = 0.6, v.erSpace = 1.8, v.modAdd = 0.2, v.tailGain = 1.0;
+		break;
+	case Plate:
+		v.lenScale = 0.5, v.decayMul = 0.9, v.lowMul = 1.0, v.highMul = 1.8, v.diffAdd = 0.12;
+		v.erGain = 0.0, v.erSpace = 1.0, v.modAdd = 0.1, v.tailGain = 1.0;
+		break;
+	case Chamber:
+		v.lenScale = 0.9, v.decayMul = 0.7, v.lowMul = 1.0, v.highMul = 0.6, v.diffAdd = 0.05;
+		v.erGain = 1.0, v.erSpace = 1.0, v.modAdd = 0.0, v.tailGain = 1.0;
+		break;
+	case Drum:
+		v.lenScale = 0.45, v.decayMul = 0.3, v.lowMul = 0.8, v.highMul = 1.8, v.diffAdd = 0.1;
+		v.erGain = 0.0, v.erSpace = 1.0, v.modAdd = 0.0, v.tailGain = 1.0, v.gate = true;
+		break;
+	default:
+		break;
+	}
+	return v;
+}
+
+void Reverb::applyVoicing()
+{
+	diffusionEff_ = std::clamp(diffusion_ + voice_.diffAdd, 0.2, 0.85);
+	earlyEff_ = early_ * voice_.erGain;
+	diffuseEff_ = diffuse_ * voice_.tailGain;
+	chorusEff_ = std::clamp(chorus_ + voice_.modAdd, 0.0, 1.0);
+	const double base = decay_ * voice_.decayMul;
+	decayLow_ = base * voice_.lowMul;
+	decayHigh_ = base * std::clamp(hf_ * voice_.highMul, 0.05, 1.0);
 }
 
 const std::vector<ParamInfo> &Reverb::params() const
@@ -66,6 +124,8 @@ const std::vector<ParamInfo> &Reverb::params() const
 		{"quality", "Quality", 0, 1, 1, "", Scale::Enum, {"Low", "High"}},
 		{"freeze", "Freeze", 0, 1, 0, "", Scale::Toggle},
 		{"dry_wet", "Dry/Wet", 0, 100, 30, "%", Scale::Linear, {}, true},
+		/* Last, so saved values and ids stay as they were. */
+		{"type", "Type", 0, 5, 0, "", Scale::Enum, {"Custom", "Room", "Hall", "Plate", "Chamber", "Drum"}},
 	};
 	return list;
 }
@@ -87,6 +147,9 @@ void Reverb::onPrepare()
 	linePos_ = 0;
 	loCutF_.reset(), hiCutF_.reset();
 	predelayS_ = predelay_;
+	typeInit_ = true;
+	typeFade_ = 1.0;
+	env_ = 0, gateGain_ = 1, gateHold_ = 0;
 }
 
 void Reverb::onReset()
@@ -98,6 +161,7 @@ void Reverb::onReset()
 		std::fill(l.begin(), l.end(), 0.0f);
 	damp_.fill(0);
 	loCutF_.reset(), hiCutF_.reset();
+	env_ = 0, gateGain_ = 1, gateHold_ = 0;
 }
 
 void Reverb::update(const std::vector<double> &v)
@@ -120,6 +184,16 @@ void Reverb::update(const std::vector<double> &v)
 	freeze_ = v[Freeze] > 0.5;
 	const double w = v[DryWet] / 100.0; /* equal-power crossfade */
 	dryT_ = std::cos(w * kPi / 2), wetT_ = std::sin(w * kPi / 2);
+	/* A new type fades the wet out, switches inside render(), and fades back
+	   in; the very first one just applies. */
+	type_ = std::clamp(static_cast<int>(v[Type]), 0, static_cast<int>(kTypes) - 1);
+	if (typeInit_) {
+		typeInit_ = false;
+		curType_ = type_;
+		voice_ = voicingFor(curType_);
+		typeFade_ = 1.0;
+	}
+	applyVoicing();
 }
 
 double Reverb::readLine(int i, double delay) const
@@ -140,26 +214,46 @@ void Reverb::render(float *left, float *right, int frames)
 	const double sizeGlide = 1.0 - onePole(0.08, sampleRate_ / kSub);
 	const double mixGlide = 1.0 - onePole(0.02, sampleRate_);
 	const double twoPi = 2.0 * kPi;
-	const double depth = chorus_ * 0.0004 * sampleRate_; /* up to ±0.4 ms */
+	const double depth = chorusEff_ * 0.0004 * sampleRate_; /* up to ±0.4 ms */
+	const double fadeStep = 1.0 / (kTypeFadeSec * sampleRate_);
+	const double gateAtk = 1.0 - onePole(0.001, sampleRate_), gateRel = 1.0 - onePole(0.010, sampleRate_);
+	const double gateHoldN = kGateHoldPerSec * decay_ * sampleRate_;
+	const double gateDown = 1.0 / (std::max(0.005, kGateFadePerSec * decay_) * sampleRate_);
+	const double gateUp = 1.0 / (0.002 * sampleRate_);
 	double tap[kMaxLines], filt[kMaxLines];
 
 	for (int start = 0; start < frames; start += kSub) {
 		const int count = std::min(kSub, frames - start);
 		/* Lengths glide to a new Size; gains follow the lengths. */
 		for (int i = 0; i < N; ++i) {
-			const double target = kLineMs[i] * size_ * sampleRate_ / 1000.0;
+			const double target = std::min(kLineMs[i] * size_ * voice_.lenScale * sampleRate_ / 1000.0, kMaxLine);
 			len_[i] += (target - len_[i]) * sizeGlide;
 			if (freeze_) {
 				b_[i] = 1.0, p_[i] = 0.0;
 				continue;
 			}
-			const double gdc = std::pow(10.0, -3.0 * len_[i] / (decay_ * sampleRate_));
-			const double gny = std::pow(10.0, -3.0 * len_[i] / (decay_ * hf_ * sampleRate_));
+			const double gdc = std::pow(10.0, -3.0 * len_[i] / (decayLow_ * sampleRate_));
+			const double gny = std::pow(10.0, -3.0 * len_[i] / (decayHigh_ * sampleRate_));
 			p_[i] = (gdc - gny) / (gdc + gny);
 			b_[i] = gdc * (1 - p_[i]);
 		}
 		for (int k = 0; k < count; ++k) {
 			const int idx = start + k;
+			/* Type switch: fade the wet out, change the voicing at silence, fade in. */
+			if (curType_ != type_) {
+				typeFade_ -= fadeStep;
+				if (typeFade_ <= 0.0) {
+					typeFade_ = 0.0;
+					curType_ = type_;
+					voice_ = voicingFor(curType_);
+					applyVoicing();
+					for (int i = 0; i < kMaxLines; ++i)
+						len_[i] = std::min(kLineMs[i] * size_ * voice_.lenScale * sampleRate_ / 1000.0, kMaxLine);
+					env_ = 0, gateGain_ = 1, gateHold_ = 0;
+				}
+			} else if (typeFade_ < 1.0) {
+				typeFade_ = std::min(1.0, typeFade_ + fadeStep);
+			}
 			double in = freeze_ ? 0.0 : 0.5 * (static_cast<double>(left[idx]) + right[idx]);
 			if (loCut_)
 				in = loCutF_.run(in);
@@ -174,10 +268,27 @@ void Reverb::render(float *left, float *right, int frames)
 				return static_cast<double>(pre_[at]);
 			};
 			const double pd = readPre(predelayS_);
+			if (voice_.gate && !freeze_) {
+				/* Drum: an envelope-keyed gate on the wet, keyed by the input as
+				   the network hears it (after Predelay), so a long Predelay
+				   can't close the gate before the tail arrives. */
+				const double a = std::abs(pd);
+				env_ += (a > env_ ? gateAtk : gateRel) * (a - env_);
+				if (env_ > kGateOpen)
+					gateHold_ = static_cast<int64_t>(gateHoldN);
+				else if (gateHold_ > 0)
+					--gateHold_;
+				const double goal = gateHold_ > 0 ? 1.0 : 0.0;
+				gateGain_ = goal > gateGain_ ? std::min(goal, gateGain_ + gateUp)
+							     : std::max(goal, gateGain_ - gateDown);
+			} else {
+				gateGain_ = 1.0;
+			}
 			double erL = 0, erR = 0;
-			if (early_ > 0 && !freeze_) {
+			if (earlyEff_ > 0 && !freeze_) {
 				for (int t = 0; t < kTaps; ++t) {
-					const double v = kTapGain[t] * readPre(predelayS_ + kTapMs[t] * size_ * sampleRate_ / 1000.0);
+					const double v = kTapGain[t] * readPre(std::min(predelayS_ + kTapMs[t] * size_ * voice_.erSpace *
+												   sampleRate_ / 1000.0, kMaxPre));
 					(t % 2 == 0 ? erL : erR) += v;
 				}
 			}
@@ -185,7 +296,7 @@ void Reverb::render(float *left, float *right, int frames)
 
 			double d = pd;
 			for (Allpass &ap : diffusers_)
-				d = ap.run(d, diffusion_);
+				d = ap.run(d, diffusionEff_);
 
 			/* The network. */
 			phase_ += chorusRate_ / sampleRate_;
@@ -210,13 +321,17 @@ void Reverb::render(float *left, float *right, int frames)
 			}
 			linePos_ = (linePos_ + 1) & (kLine - 1);
 
-			outL = outL * norm * kTailScale * diffuse_ + erL * kEarlyScale * early_;
-			outR = outR * norm * kTailScale * diffuse_ + erR * kEarlyScale * early_;
+			outL = outL * norm * kTailScale * diffuseEff_ + erL * kEarlyScale * earlyEff_;
+			outR = outR * norm * kTailScale * diffuseEff_ + erR * kEarlyScale * earlyEff_;
+			if (voice_.gate) {
+				outL *= gateGain_;
+				outR *= gateGain_;
+			}
 			const double mid = 0.5 * (outL + outR), side = 0.5 * (outL - outR) * width_;
 			dry_ += (dryT_ - dry_) * mixGlide;
 			wet_ += (wetT_ - wet_) * mixGlide;
-			left[idx] = static_cast<float>(left[idx] * dry_ + (mid + side) * wet_);
-			right[idx] = static_cast<float>(right[idx] * dry_ + (mid - side) * wet_);
+			left[idx] = static_cast<float>(left[idx] * dry_ + (mid + side) * wet_ * typeFade_);
+			right[idx] = static_cast<float>(right[idx] * dry_ + (mid - side) * wet_ * typeFade_);
 		}
 		for (int i = 0; i < N; ++i)
 			if (std::abs(damp_[i]) < 1e-25)

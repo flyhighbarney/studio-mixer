@@ -31,6 +31,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "asio/asio-host.hpp"
 #include "wasapi/channel-capture.hpp"
+#include "analysis/analyzer.hpp"
+#include "console/automation.hpp"
 #include "console/console.hpp"
 #include "console/console-window.hpp"
 #include "mixer-style.hpp"
@@ -103,6 +105,7 @@ bool obs_module_load(void)
 
 	studiomixer::console::initConsoleWindow();
 	studiomixer::console::initConsole();
+	studiomixer::console::initAutomation();
 
 	proc_handler_t *ph = obs_get_proc_handler();
 	proc_handler_add(ph, "void studio_mixer_set_open(in bool open)", procSetOpen, nullptr);
@@ -118,6 +121,7 @@ bool obs_module_load(void)
 			studiomixer::console::openSavedInterface();
 		else if (event == OBS_FRONTEND_EVENT_EXIT) {
 			studiomixer::presets::unregisterRemote();
+			studiomixer::analysis::shutdown();
 			studiomixer::asio::Host::instance()->close();
 		}
 	});
@@ -136,6 +140,7 @@ void obs_module_unload(void)
 {
 	studiomixer::asio::Host::instance()->close();
 	studiomixer::channels::shutdown();
+	studiomixer::console::shutdownAutomation();
 	studiomixer::console::shutdownConsole();
 	Hub::instance()->stop();
 	obs_log(LOG_INFO, "plugin unloaded");

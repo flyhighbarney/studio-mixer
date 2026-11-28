@@ -25,6 +25,23 @@ inline double soft(double x)
 	return (x < 0 ? -1 : 1) * (0.9 + 0.1 * (2 * u - u * u));
 }
 
+/* Antiderivative of tanh(x): log(cosh(x)), without overflow. */
+inline double logCosh(double x)
+{
+	const double a = std::abs(x);
+	return a + std::log1p(std::exp(-2.0 * a)) - 0.6931471805599453;
+}
+
+inline uint32_t xorshift(uint32_t &s)
+{
+	s ^= s << 13;
+	s ^= s >> 17;
+	s ^= s << 5;
+	return s;
+}
+
+constexpr double kWowHz = 0.6, kFlutterHz = 7.3, kDriftSeconds = 0.35; /* drift: a new random target this often */
+
 } // namespace
 
 const std::vector<ParamInfo> &Delay::params() const
@@ -52,6 +69,11 @@ const std::vector<ParamInfo> &Delay::params() const
 		{"transition", "Time change", 0, 2, 0, "", Scale::Enum, {"Repitch", "Fade", "Jump"}},
 		{"freeze", "Freeze", 0, 1, 0, "", Scale::Toggle},
 		{"dry_wet", "Dry/Wet", 0, 100, 30, "%", Scale::Linear, {}, true},
+		{"mode", "Mode", 0, 1, 0, "", Scale::Enum, {"Digital", "Tape"}},
+		{"saturation", "Saturation", 0, 24, 6, "dB", Scale::Linear},
+		{"age", "Age", 0, 100, 30, "%", Scale::Linear},
+		{"wobble", "Wobble", 0, 100, 20, "%", Scale::Linear},
+		{"taps", "Taps", 1, 16, 1, "", Scale::Linear},
 	};
 	return list;
 }
@@ -84,6 +106,7 @@ void Delay::onPrepare()
 	bp_[0].reset(), bp_[1].reset();
 	for (int ch = 0; ch < 2; ++ch)
 		cur_[ch] = old_[ch] = target_[ch], fade_[ch] = 1;
+	onReset();
 }
 
 void Delay::onReset()
@@ -91,6 +114,12 @@ void Delay::onReset()
 	for (auto &b : buf_)
 		std::fill(b.begin(), b.end(), 0.0f);
 	bp_[0].reset(), bp_[1].reset();
+	for (int ch = 0; ch < 2; ++ch) {
+		loopLp_[ch].reset(), loopHp_[ch].reset();
+		adaaX_[ch] = drift_[ch] = driftNext_[ch] = driftPhase_[ch] = 0;
+	}
+	rng_[0] = 0x12345678u, rng_[1] = 0x9e3779b9u;
+	wowPhase_ = flutterPhase_ = 0;
 }
 
 void Delay::update(const std::vector<double> &v)
@@ -122,11 +151,27 @@ void Delay::update(const std::vector<double> &v)
 	const double mix = v[DryWet] / 100.0; /* equal-power crossfade */
 	dryT_ = std::cos(mix * kPi / 2), wetT_ = std::sin(mix * kPi / 2);
 	coefCountdown_ = 0;
+
+	/* Tape mode. Drive 0 dB is off; above it the curve bends from nearly clean to heavy (like Saturation). */
+	tape_ = static_cast<int>(v[Mode]) == Tape;
+	satDrive_ = v[Saturation] > 0.05 ? 0.2 * dbToGain(v[Saturation]) : 0.0;
+	wobble_ = v[Wobble] / 100.0;
+	taps_ = std::clamp(static_cast<int>(std::lround(v[Taps])), 1, 16);
+	/* Age: the loop's low-pass slides from 20 kHz to 2.5 kHz, its high-pass from 20 Hz to 300 Hz. */
+	const double age = v[Age] / 100.0;
+	const Coeffs lp = cookbook(Shape::LowPass, std::min(20000.0 * std::pow(0.125, age), 0.45 * sampleRate_), 0.7071,
+				   0, sampleRate_);
+	const Coeffs hp = cookbook(Shape::HighPass, 20.0 * std::pow(15.0, age), 0.7071, 0, sampleRate_);
+	for (int ch = 0; ch < 2; ++ch)
+		loopLp_[ch].c = lp, loopHp_[ch].c = hp;
 }
 
 double Delay::read(int ch, double d) const
 {
-	/* 4-point cubic Hermite interpolation. */
+	/* 4-point cubic Hermite interpolation. The time is clamped below the
+	   buffer, but modulation (LFO, wobble) comes on top: never reach past the
+	   oldest sample, or the read would wrap onto the newest audio. */
+	d = std::min(d, static_cast<double>(kBuf) - 8.0);
 	const double pos = static_cast<double>(pos_) - d;
 	const double fl = std::floor(pos);
 	const double t = pos - fl;
@@ -141,6 +186,10 @@ double Delay::read(int ch, double d) const
 
 void Delay::render(float *left, float *right, int frames)
 {
+	if (tape_) {
+		renderTape(left, right, frames);
+		return;
+	}
 	const double slew = 1.0 - onePole(0.08, sampleRate_);
 	const double fadeStep = 1.0 / (0.05 * sampleRate_);
 	const double mixGlide = 1.0 - onePole(0.02, sampleRate_);
@@ -200,6 +249,124 @@ void Delay::render(float *left, float *right, int frames)
 		right[i] = static_cast<float>(inR * dry_ + wet[1] * wet_);
 	}
 	bp_[0].flush(), bp_[1].flush();
+}
+
+/* Tape mode: the Digital loop with a tape-style feedback path, a wobbling read pointer and several heads. */
+void Delay::renderTape(float *left, float *right, int frames)
+{
+	const double slew = 1.0 - onePole(0.08, sampleRate_);
+	const double fadeStep = 1.0 / (0.05 * sampleRate_);
+	const double mixGlide = 1.0 - onePole(0.02, sampleRate_);
+	const double modDepth = lfoTime_ * 0.005 * sampleRate_; /* up to ±5 ms */
+	/* Wobble depths in samples, from the pitch swing wanted at 100%: wow 0.8%, flutter 0.25%, drift 0.3%. The
+	   drift is random targets joined by cosine curves (smooth, so its pitch swing is bounded); between two
+	   targets a step of ~0.8 moves the delay with a peak slope of 0.8*pi/(2*segment) per sample. */
+	const double wowA = wobble_ * 0.008 * sampleRate_ / (2.0 * kPi * kWowHz);
+	const double flutA = wobble_ * 0.0025 * sampleRate_ / (2.0 * kPi * kFlutterHz);
+	const double segment = kDriftSeconds * sampleRate_;
+	const double driftA = wobble_ * 0.003 * segment / (0.8 * kPi / 2.0);
+	const int taps = taps_;
+
+	for (int i = 0; i < frames; ++i) {
+		lfo_ += lfoRate_ / sampleRate_;
+		if (lfo_ >= 1.0)
+			lfo_ -= 1.0;
+		const double lfo = std::sin(2.0 * kPi * lfo_);
+		wowPhase_ += kWowHz / sampleRate_;
+		if (wowPhase_ >= 1.0)
+			wowPhase_ -= 1.0;
+		flutterPhase_ += kFlutterHz / sampleRate_;
+		if (flutterPhase_ >= 1.0)
+			flutterPhase_ -= 1.0;
+		const double wow = std::sin(2.0 * kPi * wowPhase_), flutter = std::sin(2.0 * kPi * flutterPhase_);
+
+		if (filterOn_ && coefCountdown_-- <= 0) {
+			coefCountdown_ = 32;
+			const double hz = filterHz_ * std::pow(2.0, 2.0 * lfoFilter_ * lfo);
+			const Coeffs c = cookbook(Shape::BandPass, hz, filterQ_, 0, sampleRate_);
+			bp_[0].c = c, bp_[1].c = c;
+		}
+
+		double wet[2], last[2];
+		for (int ch = 0; ch < 2; ++ch) {
+			if (transition_ == Repitch)
+				cur_[ch] += (target_[ch] - cur_[ch]) * slew;
+			double mod = modDepth * (ch == 0 ? lfo : -lfo);
+			if (wobble_ > 0.0) {
+				driftPhase_[ch] += 1.0 / segment;
+				if (driftPhase_[ch] >= 1.0) {
+					driftPhase_[ch] -= 1.0;
+					drift_[ch] = driftNext_[ch];
+					driftNext_[ch] = static_cast<double>(xorshift(rng_[ch])) / 2147483648.0 - 1.0;
+				}
+				const double u = 0.5 - 0.5 * std::cos(kPi * driftPhase_[ch]);
+				const double s = ch == 0 ? 1.0 : -1.0;
+				mod += s * (wowA * wow + flutA * flutter) + driftA * (drift_[ch] + (driftNext_[ch] - drift_[ch]) * u);
+			}
+			double sum = 0, y = 0;
+			for (int k = 1; k <= taps; ++k) {
+				/* Head k sits at k/taps of the time; the wobble scales with the distance too. */
+				const double frac = static_cast<double>(k) / taps;
+				y = read(ch, std::max(4.0, (cur_[ch] + mod) * frac));
+				if (fade_[ch] < 1.0) {
+					const double o = read(ch, std::max(4.0, (old_[ch] + mod) * frac));
+					y = o + (y - o) * fade_[ch];
+				}
+				sum += y;
+			}
+			if (fade_[ch] < 1.0)
+				fade_[ch] = std::min(1.0, fade_[ch] + fadeStep);
+			wet[ch] = sum;
+			last[ch] = y;
+		}
+
+		/* Feedback path: gain, saturation (antiderivative-anti-aliased tanh), then each repeat gets duller
+		   and thinner, then the same soft limit as Digital as the last guard. */
+		double fb[2];
+		for (int ch = 0; ch < 2; ++ch) {
+			double x = feedback_ * last[ch];
+			if (satDrive_ > 0.0) {
+				const double d = satDrive_, px = adaaX_[ch], dx = x - px;
+				if (std::abs(dx) > 1e-6)
+					x = (logCosh(d * x) - logCosh(d * px)) / (d * d * dx);
+				else
+					x = std::tanh(d * 0.5 * (x + px)) / d;
+				adaaX_[ch] = feedback_ * last[ch];
+			}
+			x = loopHp_[ch].run(loopLp_[ch].run(x));
+			fb[ch] = soft(x);
+		}
+
+		const double inL = left[i], inR = right[i];
+		double write[2];
+		if (freeze_) {
+			/* The last head only, like the feedback path: the sum of several
+			   heads would add up a little more on every pass. */
+			write[0] = pingPong_ ? last[1] : last[0];
+			write[1] = pingPong_ ? last[0] : last[1];
+		} else {
+			if (pingPong_) {
+				write[0] = 0.5 * (inL + inR) + fb[1];
+				write[1] = fb[0];
+			} else {
+				write[0] = inL + fb[0];
+				write[1] = inR + fb[1];
+			}
+			if (filterOn_)
+				write[0] = bp_[0].run(write[0]), write[1] = bp_[1].run(write[1]);
+		}
+		buf_[0][pos_] = static_cast<float>(write[0]);
+		buf_[1][pos_] = static_cast<float>(write[1]);
+		pos_ = (pos_ + 1) & (kBuf - 1);
+
+		dry_ += (dryT_ - dry_) * mixGlide;
+		wet_ += (wetT_ - wet_) * mixGlide;
+		left[i] = static_cast<float>(inL * dry_ + wet[0] * wet_);
+		right[i] = static_cast<float>(inR * dry_ + wet[1] * wet_);
+	}
+	bp_[0].flush(), bp_[1].flush();
+	for (int ch = 0; ch < 2; ++ch)
+		loopLp_[ch].flush(), loopHp_[ch].flush();
 }
 
 } // namespace studiomixer::dsp

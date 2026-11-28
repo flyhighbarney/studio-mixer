@@ -1,0 +1,1313 @@
+{
+  "version": 1,
+  "about": "Auto EQ rules. Frequencies follow Sweetwater's Music Instrument Frequency Cheatsheet and its Instrument Pair EQ Cheat Sheet (the 'Sound Booth Field Guide'), written here as rules. Edit freely: hz is a range [low, high] the Analyzer searches, or one value; db is a gain, or a range [smallest, largest] for a cut the Analyzer sizes.",
+  "settings": {
+    "excess_db": 2.0,
+    "peak_db": 1.0,
+    "min_long_seconds": 8,
+    "voice_split_hz": 210
+  },
+  "kinds": {
+    "cut-if-excess": "Cut only if the track has a bump in hz (prominence over its neighbourhood of at least excess_db); the bigger the bump, the bigger the cut, within db.",
+    "wide-cut-if-excess": "The same with a wide Q.",
+    "boost-peak": "Boost by db where the track has a peak in hz (at least peak_db), else at the rule's at (or the middle of hz); not if it already stands out there (skip_if_prominent) or has nothing there.",
+    "bell": "A fixed bell.",
+    "low-shelf / high-shelf": "A fixed shelf.",
+    "hpf method body": "High-pass just under where the body starts (within_db of the body's peak), backed off a little, kept inside hz.",
+    "if_present / unless_present": "A move only when another role is (or isn't) on the desk.",
+    "keep-clear (pair)": "The targets' high-pass goes just above (factor x) where the anchors are strongest in hz, up to max_hz, so they don't cover the anchors' low end."
+  },
+  "roles": {
+    "lead-vocal": {
+      "voices": {
+        "male": {
+          "hpf": {
+            "hz": [
+              120,
+              150
+            ],
+            "method": "body",
+            "why": "high-pass (male vocal 120-150 Hz)"
+          },
+          "moves": [
+            {
+              "name": "resonance",
+              "kind": "cut-if-excess",
+              "hz": [
+                450,
+                550
+              ],
+              "q": 1.4,
+              "db": [
+                1,
+                2.5
+              ],
+              "why": "resonance (be gentle: the warm body is 400 Hz-1 kHz)"
+            }
+          ]
+        },
+        "female": {
+          "hpf": {
+            "hz": [
+              175,
+              200
+            ],
+            "method": "body",
+            "why": "high-pass (female vocal 175-200 Hz)"
+          },
+          "moves": [
+            {
+              "name": "resonance",
+              "kind": "cut-if-excess",
+              "hz": [
+                500,
+                650
+              ],
+              "q": 1.4,
+              "db": [
+                1,
+                2.5
+              ],
+              "why": "resonance (a little higher for a female voice)"
+            }
+          ]
+        }
+      },
+      "moves": [
+        {
+          "name": "proximity",
+          "kind": "wide-cut-if-excess",
+          "hz": [
+            200,
+            250
+          ],
+          "q": 0.8,
+          "db": [
+            1,
+            4
+          ],
+          "why": "plosives and proximity effect"
+        },
+        {
+          "name": "nasal",
+          "kind": "cut-if-excess",
+          "hz": [
+            900,
+            1100
+          ],
+          "q": 1.6,
+          "db": [
+            1,
+            2.5
+          ],
+          "why": "nasal"
+        },
+        {
+          "name": "harsh",
+          "kind": "wide-cut-if-excess",
+          "hz": [
+            1800,
+            2200
+          ],
+          "q": 0.9,
+          "db": [
+            1,
+            3
+          ],
+          "why": "harshness (only a clear bump; keep the presence)",
+          "excess_db": 3.5
+        },
+        {
+          "name": "piercing",
+          "kind": "cut-if-excess",
+          "hz": [
+            3800,
+            4200
+          ],
+          "q": 2.0,
+          "db": [
+            1,
+            2.5
+          ],
+          "excess_db": 4.5,
+          "why": "piercing (only a clear spike: 3.5-4.5 kHz is also a sweet spot)"
+        },
+        {
+          "name": "crisp",
+          "kind": "boost-peak",
+          "hz": [
+            4500,
+            5500
+          ],
+          "q": 1.2,
+          "db": 2.0,
+          "why": "crispness: the lead vocal to the front"
+        },
+        {
+          "name": "air",
+          "kind": "high-shelf",
+          "hz": 8000,
+          "db": 2.0,
+          "why": "air shelf from 8 kHz"
+        }
+      ],
+      "pan": 0,
+      "advice": [
+        "Less reverb and delay on the lead vocal brings it forward."
+      ]
+    },
+    "bgv": {
+      "voices": {
+        "male": {
+          "hpf": {
+            "hz": [
+              120,
+              150
+            ],
+            "method": "body",
+            "why": "high-pass (male vocal)"
+          }
+        },
+        "female": {
+          "hpf": {
+            "hz": [
+              175,
+              200
+            ],
+            "method": "body",
+            "why": "high-pass (female vocal)"
+          }
+        }
+      },
+      "moves": [
+        {
+          "name": "proximity",
+          "kind": "wide-cut-if-excess",
+          "hz": [
+            200,
+            250
+          ],
+          "q": 0.8,
+          "db": [
+            1,
+            4
+          ],
+          "why": "plosives and proximity effect"
+        },
+        {
+          "name": "resonance",
+          "kind": "cut-if-excess",
+          "hz": [
+            450,
+            650
+          ],
+          "q": 1.4,
+          "db": [
+            1,
+            2.5
+          ],
+          "why": "resonance"
+        },
+        {
+          "name": "harsh",
+          "kind": "wide-cut-if-excess",
+          "hz": [
+            1800,
+            2200
+          ],
+          "q": 0.9,
+          "db": [
+            1,
+            3
+          ],
+          "why": "harshness (only a clear bump; keep the presence)",
+          "excess_db": 3.5
+        }
+      ]
+    },
+    "choir": {
+      "hpf": {
+        "hz": [
+          120,
+          180
+        ],
+        "method": "body",
+        "why": "high-pass (vocal)"
+      },
+      "moves": [
+        {
+          "name": "proximity",
+          "kind": "wide-cut-if-excess",
+          "hz": [
+            200,
+            250
+          ],
+          "q": 0.8,
+          "db": [
+            1,
+            3
+          ],
+          "why": "low-mid build-up"
+        },
+        {
+          "name": "harsh",
+          "kind": "wide-cut-if-excess",
+          "hz": [
+            1800,
+            2200
+          ],
+          "q": 0.9,
+          "db": [
+            1,
+            3
+          ],
+          "why": "harshness (only a clear bump; keep the presence)",
+          "excess_db": 3.5
+        }
+      ]
+    },
+    "speech": {
+      "voices": {
+        "male": {
+          "hpf": {
+            "hz": [
+              100,
+              150
+            ],
+            "method": "body",
+            "why": "high-pass (male voice)"
+          }
+        },
+        "female": {
+          "hpf": {
+            "hz": [
+              150,
+              200
+            ],
+            "method": "body",
+            "why": "high-pass (female voice)"
+          }
+        }
+      },
+      "moves": [
+        {
+          "name": "proximity",
+          "kind": "wide-cut-if-excess",
+          "hz": [
+            200,
+            250
+          ],
+          "q": 0.8,
+          "db": [
+            1,
+            4
+          ],
+          "why": "plosives and proximity effect"
+        },
+        {
+          "name": "resonance",
+          "kind": "cut-if-excess",
+          "hz": [
+            450,
+            650
+          ],
+          "q": 1.4,
+          "db": [
+            1,
+            2.5
+          ],
+          "why": "resonance"
+        },
+        {
+          "name": "harsh",
+          "kind": "wide-cut-if-excess",
+          "hz": [
+            1800,
+            2200
+          ],
+          "q": 0.9,
+          "db": [
+            1,
+            3
+          ],
+          "why": "harshness (only a clear bump; keep the presence)",
+          "excess_db": 3.5
+        },
+        {
+          "name": "clarity",
+          "kind": "boost-peak",
+          "hz": [
+            3000,
+            4500
+          ],
+          "q": 1.2,
+          "db": 1.5,
+          "why": "clarity"
+        }
+      ],
+      "pan": 0
+    },
+    "acoustic-guitar": {
+      "hpf": {
+        "hz": 82,
+        "why": "high-pass at 82 Hz (room for the electric)"
+      },
+      "moves": [
+        {
+          "name": "attack",
+          "kind": "boost-peak",
+          "hz": [
+            2500,
+            4500
+          ],
+          "q": 1.2,
+          "db": 2.5,
+          "why": "attack"
+        },
+        {
+          "name": "boom",
+          "kind": "wide-cut-if-excess",
+          "hz": [
+            150,
+            300
+          ],
+          "q": 0.7,
+          "db": [
+            1,
+            3
+          ],
+          "why": "lower frequencies, wide"
+        },
+        {
+          "name": "pocket-high",
+          "kind": "wide-cut-if-excess",
+          "hz": [
+            5500,
+            7000
+          ],
+          "q": 0.7,
+          "db": [
+            1,
+            2
+          ],
+          "why": "higher frequencies, wide"
+        }
+      ]
+    },
+    "electric-guitar": {
+      "hpf": {
+        "hz": [
+          120,
+          180
+        ],
+        "method": "body",
+        "why": "high-pass 120-180 Hz"
+      },
+      "moves": [
+        {
+          "name": "girth",
+          "kind": "cut-if-excess",
+          "hz": [
+            200,
+            400
+          ],
+          "q": 1.0,
+          "db": [
+            1,
+            3
+          ],
+          "why": "girth build-up"
+        },
+        {
+          "name": "buzz",
+          "kind": "cut-if-excess",
+          "hz": [
+            3500,
+            5000
+          ],
+          "q": 1.6,
+          "db": [
+            1,
+            3
+          ],
+          "why": "buzz"
+        }
+      ]
+    },
+    "bass-guitar": {
+      "hpf": {
+        "hz": 35,
+        "why": "high-pass (subsonic)"
+      },
+      "hpf_when": [
+        {
+          "present": [
+            "kick"
+          ],
+          "hz": 50,
+          "why": "high-pass raised: the kick owns the sub"
+        }
+      ],
+      "moves": [
+        {
+          "name": "weight",
+          "kind": "boost-peak",
+          "hz": [
+            60,
+            100
+          ],
+          "at": 80,
+          "q": 1.2,
+          "db": 2.5,
+          "skip_if_prominent": 10,
+          "why": "weight (60-100 Hz): the bass owns the low end under a kick tuned higher"
+        },
+        {
+          "name": "growl",
+          "kind": "boost-peak",
+          "hz": [
+            500,
+            800
+          ],
+          "at": 600,
+          "q": 1.2,
+          "db": 1.5,
+          "why": "growl"
+        },
+        {
+          "name": "snap",
+          "kind": "boost-peak",
+          "hz": [
+            2200,
+            3000
+          ],
+          "at": 2500,
+          "q": 1.4,
+          "db": 1.5,
+          "why": "snap"
+        }
+      ],
+      "pan": 0
+    },
+    "kick": {
+      "hpf": {
+        "hz": 30,
+        "why": "high-pass (subsonic)"
+      },
+      "moves": [
+        {
+          "name": "punch",
+          "kind": "boost-peak",
+          "hz": [
+            45,
+            80
+          ],
+          "at": 60,
+          "q": 1.2,
+          "db": 3.0,
+          "skip_if_prominent": 12,
+          "why": "punch: the kick's weight (45-80 Hz; a kick boosted higher sounds like a tom, owner 2026-11-28)"
+        },
+        {
+          "name": "tom-tone",
+          "kind": "cut-if-excess",
+          "hz": [
+            120,
+            250
+          ],
+          "q": 1.4,
+          "db": [
+            2,
+            4
+          ],
+          "why": "the tom-like tone: the kick sits under it (owner 2026-11-28: the kick sounded like a tom)"
+        },
+        {
+          "name": "boxiness",
+          "kind": "cut-if-excess",
+          "hz": [
+            300,
+            500
+          ],
+          "q": 1.2,
+          "db": [
+            2,
+            4
+          ],
+          "why": "boxiness"
+        },
+        {
+          "name": "click",
+          "kind": "boost-peak",
+          "hz": [
+            3000,
+            6000
+          ],
+          "at": 4500,
+          "q": 1.2,
+          "db": 4.0,
+          "skip_if_prominent": 10,
+          "why": "beater attack around 5 kHz"
+        }
+      ],
+      "pan": 0
+    },
+    "snare": {
+      "hpf": {
+        "hz": [
+          80,
+          130
+        ],
+        "method": "body",
+        "within_db": 8,
+        "why": "high-pass: clear of the kick's bleed"
+      },
+      "moves": [
+        {
+          "name": "girth",
+          "kind": "boost-peak",
+          "hz": [
+            150,
+            250
+          ],
+          "at": 200,
+          "q": 1.2,
+          "db": 2.5,
+          "skip_if_prominent": 10,
+          "why": "body (girth)"
+        },
+        {
+          "name": "box",
+          "kind": "cut-if-excess",
+          "hz": [
+            300,
+            450
+          ],
+          "q": 1.4,
+          "db": [
+            1.5,
+            3
+          ],
+          "why": "box"
+        },
+        {
+          "name": "crack",
+          "kind": "boost-peak",
+          "hz": [
+            600,
+            1000
+          ],
+          "at": 800,
+          "q": 1.2,
+          "db": 2.5,
+          "skip_if_prominent": 10,
+          "why": "crack (bark): the hit"
+        },
+        {
+          "name": "crispness",
+          "kind": "boost-peak",
+          "hz": [
+            4000,
+            6000
+          ],
+          "at": 5000,
+          "q": 1.2,
+          "db": 3.0,
+          "skip_if_prominent": 10,
+          "why": "crispness"
+        }
+      ],
+      "pan": 0
+    },
+    "hihat": {
+      "hpf": {
+        "hz": [
+          350,
+          500
+        ],
+        "slope": 48,
+        "method": "body",
+        "why": "steep high-pass: a hi-hat mic in a full kit is mostly kick and snare under 350 Hz (rig 2026-11-27: +26 dB of bleed under 250 Hz with the old 12 dB/oct cut at 283 Hz)"
+      },
+      "moves": [
+        {
+          "name": "body",
+          "kind": "cut-if-excess",
+          "hz": [
+            300,
+            450
+          ],
+          "q": 1.2,
+          "db": [
+            1,
+            3
+          ],
+          "why": "body build-up"
+        }
+      ]
+    },
+    "overheads": {
+      "hpf": {
+        "hz": [
+          150,
+          300
+        ],
+        "method": "body",
+        "why": "high-pass"
+      },
+      "moves": [
+        {
+          "name": "meat",
+          "kind": "cut-if-excess",
+          "hz": [
+            300,
+            450
+          ],
+          "q": 1.2,
+          "db": [
+            1,
+            3
+          ],
+          "why": "meat build-up"
+        },
+        {
+          "name": "clang",
+          "kind": "wide-cut-if-excess",
+          "hz": [
+            2000,
+            5000
+          ],
+          "q": 0.9,
+          "db": [
+            1,
+            2.5
+          ],
+          "why": "clang"
+        }
+      ]
+    },
+    "piano": {
+      "hpf": {
+        "hz": 35,
+        "why": "high-pass (subsonic)"
+      },
+      "hpf_when": [
+        {
+          "present": [
+            "bass-guitar",
+            "kick"
+          ],
+          "hz": 70,
+          "why": "high-pass clear of the kick and bass sub (heavy left hand)"
+        }
+      ],
+      "moves": [
+        {
+          "name": "warmth",
+          "kind": "boost-peak",
+          "hz": [
+            80,
+            120
+          ],
+          "q": 1.0,
+          "db": 1.5,
+          "unless_present": [
+            "bass-guitar",
+            "kick"
+          ],
+          "why": "warmth (piano as the main instrument)"
+        },
+        {
+          "name": "presence",
+          "kind": "boost-peak",
+          "hz": [
+            3000,
+            5000
+          ],
+          "q": 1.2,
+          "db": 1.5,
+          "why": "presence: distinct from the other keys"
+        }
+      ]
+    },
+    "keys": {
+      "hpf": {
+        "hz": [
+          80,
+          120
+        ],
+        "method": "body",
+        "why": "high-pass 80-120 Hz"
+      },
+      "moves": [
+        {
+          "name": "pull-back",
+          "kind": "high-shelf",
+          "hz": 5000,
+          "db": -3.0,
+          "why": "lowpass shelf: pulls the ambient keys back"
+        }
+      ]
+    },
+    "organ": {
+      "hpf": {
+        "hz": 50,
+        "why": "high-pass"
+      },
+      "hpf_when": [
+        {
+          "present": [
+            "bass-guitar",
+            "kick"
+          ],
+          "hz": 70,
+          "why": "high-pass clear of the kick and bass sub"
+        }
+      ],
+      "moves": [
+        {
+          "name": "body",
+          "kind": "cut-if-excess",
+          "hz": [
+            200,
+            300
+          ],
+          "q": 1.0,
+          "db": [
+            1,
+            3
+          ],
+          "why": "body build-up"
+        }
+      ]
+    },
+    "sax": {
+      "hpf": {
+        "hz": 100,
+        "why": "high-pass"
+      },
+      "moves": [
+        {
+          "name": "bite",
+          "kind": "boost-peak",
+          "hz": [
+            2000,
+            4000
+          ],
+          "q": 1.2,
+          "db": 1.5,
+          "why": "bite"
+        }
+      ]
+    },
+    "playback": {
+      "hpf": {
+        "hz": 30,
+        "why": "high-pass (subsonic)"
+      }
+    },
+    "aux": {
+      "needs_sound": false,
+      "hands_off": true,
+      "why": "AUX input: stays at 0 dB, no effects, never moved (rule O10)"
+    },
+    "presentation": {
+      "needs_sound": false,
+      "hands_off": true,
+      "why": "presentation audio (ProPresenter and the like): stays at 0 dB, no effects, never moved (rule O10)"
+    },
+    "fx-return": {
+      "needs_sound": false,
+      "hpf": {
+        "hz": 250,
+        "why": "high-pass on the wet effects"
+      },
+      "lpf": {
+        "hz": 9000,
+        "why": "low-pass on the wet effects"
+      },
+      "moves": [
+        {
+          "name": "low-mid",
+          "kind": "bell",
+          "hz": 400,
+          "q": 1.0,
+          "db": -3.0,
+          "why": "low-mid cut on the wet effects"
+        }
+      ]
+    },
+    "tom": {
+      "hpf": {
+        "hz": [
+          60,
+          100
+        ],
+        "method": "body",
+        "within_db": 10,
+        "why": "high-pass under the tom"
+      },
+      "moves": [
+        {
+          "name": "punch",
+          "kind": "boost-peak",
+          "hz": [
+            80,
+            250
+          ],
+          "q": 1.2,
+          "db": 3.0,
+          "skip_if_prominent": 12,
+          "why": "punch: the tom's own note"
+        },
+        {
+          "name": "boxiness",
+          "kind": "cut-if-excess",
+          "hz": [
+            300,
+            600
+          ],
+          "q": 1.2,
+          "db": [
+            2,
+            4
+          ],
+          "why": "boxiness"
+        },
+        {
+          "name": "attack",
+          "kind": "boost-peak",
+          "hz": [
+            3000,
+            5000
+          ],
+          "at": 4000,
+          "q": 1.2,
+          "db": 4.0,
+          "skip_if_prominent": 10,
+          "why": "stick attack"
+        }
+      ]
+    },
+    "cajon": {
+      "hpf": {
+        "hz": 40,
+        "why": "high-pass (subsonic)"
+      },
+      "moves": [
+        {
+          "name": "punch",
+          "kind": "boost-peak",
+          "hz": [
+            45,
+            130
+          ],
+          "at": 60,
+          "q": 1.2,
+          "db": 4.0,
+          "skip_if_prominent": 12,
+          "why": "punch: the cajon's low thump"
+        },
+        {
+          "name": "knock",
+          "kind": "boost-peak",
+          "hz": [
+            100,
+            160
+          ],
+          "at": 125,
+          "q": 1.2,
+          "db": 2.5,
+          "skip_if_prominent": 12,
+          "why": "knock: the cajon's punch on small speakers"
+        },
+        {
+          "name": "boxiness",
+          "kind": "cut-if-excess",
+          "hz": [
+            300,
+            500
+          ],
+          "q": 1.2,
+          "db": [
+            2,
+            4
+          ],
+          "why": "boxiness"
+        },
+        {
+          "name": "click",
+          "kind": "boost-peak",
+          "hz": [
+            3000,
+            6000
+          ],
+          "at": 4500,
+          "q": 1.2,
+          "db": 4.0,
+          "skip_if_prominent": 10,
+          "why": "slap: the cajon's attack"
+        }
+      ],
+      "pan": 0
+    }
+  },
+  "pairs": [
+    {
+      "name": "vox-pocket",
+      "kind": "sweet-spot",
+      "anchor": [
+        "lead-vocal"
+      ],
+      "candidates": [
+        [
+          100,
+          300
+        ],
+        [
+          1800,
+          2200
+        ],
+        [
+          3500,
+          4500
+        ]
+      ],
+      "targets": [
+        "bgv",
+        "choir"
+      ],
+      "db": [
+        2,
+        4
+      ],
+      "q": 1.4,
+      "why": "pocket for the lead vocal's sweet spot"
+    },
+    {
+      "name": "vocal warmth",
+      "kind": "pocket",
+      "anchor": [
+        "lead-vocal",
+        "speech"
+      ],
+      "hz": [
+        400,
+        1000
+      ],
+      "targets": [
+        "piano",
+        "keys",
+        "organ",
+        "acoustic-guitar",
+        "electric-guitar",
+        "playback"
+      ],
+      "db": [
+        1.5,
+        3
+      ],
+      "q": 1.0,
+      "why": "room for the vocal's warmth (400 Hz-1 kHz)"
+    },
+    {
+      "name": "kick-bass room",
+      "kind": "make-room",
+      "anchor": [
+        "kick",
+        "cajon"
+      ],
+      "hz": [
+        45,
+        130
+      ],
+      "targets": [
+        "bass-guitar"
+      ],
+      "db": -2.5,
+      "q": 1.4,
+      "why": "room for the kick's punch"
+    },
+    {
+      "name": "percussion to the front",
+      "kind": "front",
+      "targets": [
+        "acoustic-guitar",
+        "hihat",
+        "snare",
+        "piano"
+      ],
+      "above": 1.4,
+      "min_hz": 5000,
+      "db": 2.0,
+      "output_db": -1.5,
+      "why": "high shelf above the vocal's sweet spot: to the front"
+    },
+    {
+      "name": "snare clear of kick and bass",
+      "kind": "keep-clear",
+      "anchor": [
+        "kick",
+        "bass-guitar",
+        "cajon"
+      ],
+      "hz": [
+        45,
+        130
+      ],
+      "targets": [
+        "snare"
+      ],
+      "factor": 1.25,
+      "max_hz": 180,
+      "why": "high-pass: the snare stays out of the kick's and bass's low end (owner, 2026-11-24)"
+    }
+  ],
+  "mix": {
+    "about": "The rest of the automated mix, used by simulate.py --auto-mix (in OBS still by hand). levels_lu: each role's loudness against the lead vocal (0). compressor: ratio, attack and release, and the gain reduction its loud parts should get (gr_db). reverb_db: the send to the reverb. pan: -1 left ... 1 right; a list spreads tracks of the same role.",
+    "levels_lu": {
+      "lead-vocal": 0,
+      "speech": 0,
+      "bgv": -6,
+      "choir": -6,
+      "acoustic-guitar": -7,
+      "electric-guitar": -8,
+      "bass-guitar": -4,
+      "kick": -3,
+      "snare": -5,
+      "hihat": -14,
+      "overheads": -12,
+      "piano": -7,
+      "keys": -10,
+      "organ": -10,
+      "sax": -7,
+      "playback": -7,
+      "tom": -8,
+      "cajon": -4
+    },
+    "compressor": {
+      "lead-vocal": {
+        "ratio": 3,
+        "attack_ms": 10,
+        "release_ms": 120,
+        "gr_db": 4
+      },
+      "speech": {
+        "ratio": 3,
+        "attack_ms": 10,
+        "release_ms": 150,
+        "gr_db": 4
+      },
+      "bgv": {
+        "ratio": 3,
+        "attack_ms": 10,
+        "release_ms": 120,
+        "gr_db": 4
+      },
+      "choir": {
+        "ratio": 2.5,
+        "attack_ms": 15,
+        "release_ms": 150,
+        "gr_db": 3
+      },
+      "acoustic-guitar": {
+        "ratio": 2.5,
+        "attack_ms": 15,
+        "release_ms": 120,
+        "gr_db": 3
+      },
+      "electric-guitar": {
+        "ratio": 2,
+        "attack_ms": 20,
+        "release_ms": 150,
+        "gr_db": 2
+      },
+      "bass-guitar": {
+        "ratio": 4,
+        "attack_ms": 15,
+        "release_ms": 150,
+        "gr_db": 4
+      },
+      "kick": {
+        "ratio": 3,
+        "attack_ms": 30,
+        "release_ms": 100,
+        "gr_db": 3
+      },
+      "snare": {
+        "ratio": 3,
+        "attack_ms": 30,
+        "release_ms": 100,
+        "gr_db": 3
+      },
+      "piano": {
+        "ratio": 2,
+        "attack_ms": 20,
+        "release_ms": 150,
+        "gr_db": 2
+      },
+      "keys": {
+        "ratio": 2,
+        "attack_ms": 30,
+        "release_ms": 200,
+        "gr_db": 2
+      },
+      "organ": {
+        "ratio": 2,
+        "attack_ms": 30,
+        "release_ms": 200,
+        "gr_db": 2
+      },
+      "tom": {
+        "ratio": 3,
+        "attack_ms": 30,
+        "release_ms": 120,
+        "gr_db": 3
+      },
+      "cajon": {
+        "ratio": 2.5,
+        "attack_ms": 40,
+        "release_ms": 100,
+        "gr_db": 2
+      }
+    },
+    "reverb_db": {
+      "lead-vocal": -18,
+      "bgv": -12,
+      "choir": -12,
+      "speech": -24,
+      "acoustic-guitar": -18,
+      "piano": -16,
+      "keys": -14,
+      "snare": -20,
+      "electric-guitar": -20
+    },
+    "reverb": {
+      "decay_s": 1.8,
+      "predelay_ms": 25
+    },
+    "pan": {
+      "bgv": [
+        -0.35,
+        0.35,
+        -0.2,
+        0.2
+      ],
+      "acoustic-guitar": -0.3,
+      "electric-guitar": 0.3,
+      "piano": -0.2,
+      "keys": 0.25,
+      "overheads": 0.25,
+      "hihat": 0.2,
+      "tom": -0.25
+    },
+    "master": {
+      "ceiling_db": -1.0,
+      "about": "Tonal balance: the finished mix's long spectrum (band power, dB against 1 kHz) is pulled toward target_curve by a master EQ of broad bands, within max_boost_db / max_cut_db. A starting target (a modern worship mix: full low end, low-mids under control, presence and air); make one from a mix you like with simulate.py --target-from. Each band: [shape, Hz, Q, most cut, most boost] (presence and air may only come up: the owner asked for more, never less).",
+      "target_curve": [
+        [
+          40,
+          -2
+        ],
+        [
+          63,
+          3
+        ],
+        [
+          100,
+          3
+        ],
+        [
+          160,
+          1.5
+        ],
+        [
+          250,
+          0.5
+        ],
+        [
+          500,
+          0.5
+        ],
+        [
+          1000,
+          0
+        ],
+        [
+          2000,
+          -1
+        ],
+        [
+          3150,
+          -2
+        ],
+        [
+          5000,
+          -3
+        ],
+        [
+          8000,
+          -4.5
+        ],
+        [
+          10000,
+          -5.5
+        ],
+        [
+          12500,
+          -7
+        ],
+        [
+          16000,
+          -11
+        ]
+      ],
+      "bands": [
+        [
+          "low-shelf",
+          80,
+          0.71,
+          -3,
+          5
+        ],
+        [
+          "bell",
+          200,
+          0.9,
+          -5,
+          2
+        ],
+        [
+          "bell",
+          450,
+          0.9,
+          -5,
+          1.5
+        ],
+        [
+          "bell",
+          3000,
+          0.8,
+          -1,
+          3
+        ],
+        [
+          "bell",
+          5500,
+          1.0,
+          -1,
+          3
+        ],
+        [
+          "high-shelf",
+          10000,
+          0.71,
+          -1,
+          5
+        ]
+      ],
+      "max_boost_db": 4.0,
+      "max_cut_db": 5.0
+    }
+  }
+}

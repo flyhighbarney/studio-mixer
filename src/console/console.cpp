@@ -5,26 +5,32 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include "console.hpp"
 
+#include "../analysis/analyzer.hpp"
 #include "../asio/asio-host.hpp"
 #include "../interface/audio-interface.hpp"
 #include "../wasapi/channel-capture.hpp"
 #include "../mixer-style.hpp"
 #include "../hub.hpp"
+#include "../dsp/satguard.hpp"
 #include "obs-filter-device.hpp"
 #include "vst3-device.hpp"
 
 #include <obs-frontend-api.h>
 #include <plugin-support.h>
 
+#include <QFileInfo>
+#include <QHash>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QUuid>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <unordered_set>
 
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
 #include <xmmintrin.h>
@@ -46,7 +52,6 @@ constexpr const char *kEngineId = "studio_mixer_engine";
 constexpr const char *kOutId = "studio_mixer_out";
 constexpr const char *kOutKey = "console_out_id";
 constexpr const char *kSaveKey = "studio_mixer";
-constexpr size_t kPdcSize = 8192;
 /* Seconds of digital silence in, after which a rack of our own effects may
    rest, once its output is silent too (a 60 s reverb or a frozen delay
    rings on as long as it sounds). */
@@ -226,8 +231,8 @@ StripState::StripState()
 {
 	for (auto &s : send)
 		s.store(kSilentDb);
-	for (auto &p : pdc)
-		p.assign(kPdcSize, 0.0f);
+	for (auto &s : sendTarget)
+		s.store(kSilentDb);
 	std::memset(buf, 0, sizeof(buf));
 }
 
@@ -240,8 +245,15 @@ Console *Console::instance()
 Console::Console()
 {
 	trash_.reserve(64);
+	copilotRules_.reserve(1024);
+	copilotRulesNew_.reserve(1024);
+	copilotStates_.reserve(1024);
 	trashTimer_.setInterval(1000);
 	connect(&trashTimer_, &QTimer::timeout, this, &Console::collect);
+	/* The UI tick: glides of the Master and of effect parameters, the fading
+	   effects, the saturation watchdog. */
+	tickTimer_.setInterval(33);
+	connect(&tickTimer_, &QTimer::timeout, this, &Console::tick);
 	connect(Hub::instance(), &Hub::frontendEvent, this, &Console::onFrontendEvent);
 }
 
@@ -377,8 +389,11 @@ void Console::start()
 	obs_add_raw_audio_callback(0, nullptr, keepAlive, nullptr);
 	attachOuts();
 	listenRouteChanged();
+	bumpStructure();
 	publish();
 	trashTimer_.start();
+	lastTick_ = {};
+	tickTimer_.start();
 	obs_log(LOG_INFO, "mixing console started: %zu tracks, %zu returns, %zu outs", tracks_.size(),
 		returns_.size(), outs_.size());
 	emit runningChanged(true);
@@ -426,6 +441,11 @@ void Console::stop()
 	returns_.clear();
 	outs_.clear();
 	trashTimer_.stop();
+	tickTimer_.stop();
+	deviceGlides_.clear();
+	satWatch_.clear();
+	graphRan_.store(false);
+	bumpStructure();
 	collect();
 	lastTs_ = 0;
 	listenRouted_ = false;
@@ -484,8 +504,11 @@ void Console::load(obs_data_t *data)
 			s->color = QColor(QString::fromUtf8(obs_data_get_string(o, "color")));
 			if (!s->color.isValid())
 				s->color = kPalette[i % 8];
+			s->role = QString::fromUtf8(obs_data_get_string(o, "role")).left(32);
 			s->state->volumeDb = static_cast<float>(obs_data_get_double(o, "volume"));
+			s->state->volumeTarget = s->state->volumeDb.load();
 			s->state->pan = static_cast<float>(obs_data_get_double(o, "pan"));
+			s->state->panTarget = s->state->pan.load();
 			s->state->mute = obs_data_get_bool(o, "mute");
 			s->state->solo = obs_data_get_bool(o, "solo");
 			s->state->out = static_cast<int>(obs_data_get_int(o, "out"));
@@ -494,6 +517,7 @@ void Console::load(obs_data_t *data)
 			for (size_t k = 0; k < kMaxReturns && k < obs_data_array_count(sends); ++k) {
 				obs_data_t *x = obs_data_array_item(sends, k);
 				s->state->send[k] = static_cast<float>(obs_data_get_double(x, "db"));
+				s->state->sendTarget[k] = s->state->send[k].load();
 				obs_data_release(x);
 			}
 			obs_data_array_release(sends);
@@ -507,6 +531,13 @@ void Console::load(obs_data_t *data)
 				s->state->tone = s->input.type == Input::Tone;
 				obs_data_release(in);
 				s->source = createInputSource(s->input, s->name);
+				if (s->input.type == Input::Stem) {
+					QString why;
+					s->stem = stems::load(s->input.device, &why);
+					if (!s->stem)
+						obs_log(LOG_WARNING, "mixing console: stem for '%s' not loaded: %s",
+							s->name.toUtf8().constData(), why.toUtf8().constData());
+				}
 			}
 			obs_data_array_t *devices = obs_data_get_array(o, "devices");
 			for (size_t k = 0; k < obs_data_array_count(devices) && s->rack.size() < kMaxRack; ++k) {
@@ -530,6 +561,90 @@ void Console::load(obs_data_t *data)
 	readStrips("outs", Kind::Out);
 	readStrips("returns", Kind::Return);
 	readStrips("tracks", Kind::Track);
+	for (Dca &d : dcas_) {
+		d.db = 0.0f;
+		d.mute = false;
+	}
+	obs_data_array_t *dcas = obs_data_get_array(data, "dcas");
+	for (size_t i = 0; i < obs_data_array_count(dcas); ++i) {
+		obs_data_t *o = obs_data_array_item(dcas, i);
+		const QString id = QString::fromUtf8(obs_data_get_string(o, "id"));
+		for (Dca &d : dcas_)
+			if (d.id == id) {
+				d.db = std::clamp(static_cast<float>(obs_data_get_double(o, "db")), -100.0f, 10.0f);
+				d.mute = obs_data_get_bool(o, "mute");
+			}
+		obs_data_release(o);
+	}
+	obs_data_array_release(dcas);
+	applyDcas();
+}
+
+/* ---------------------------------------------------------------- DCAs */
+
+bool Console::inDca(const QString &dcaId, const QString &role)
+{
+	static const QHash<QString, QStringList> members = {
+		{"vocals", {"lead-vocal", "second-lead", "speech", "bgv", "choir"}},
+		{"bgv", {"bgv", "choir"}},
+		{"instruments", {"kick", "snare", "cajon", "tom", "overheads", "hihat", "bass-guitar", "acoustic-guitar",
+				 "electric-guitar", "piano", "organ", "keys", "sax", "playback"}},
+		{"drums", {"kick", "snare", "cajon", "tom", "overheads", "hihat"}},
+		{"bass", {"bass-guitar"}},
+		{"guitars", {"acoustic-guitar", "electric-guitar"}}, /* not the bass */
+		{"keyboard", {"piano", "organ"}},
+		{"keys", {"keys"}}, /* synths and pads */
+	};
+	return !role.isEmpty() && members.value(dcaId).contains(role);
+}
+
+QString Console::dcaName(const QString &id)
+{
+	const QByteArray key = QByteArray("Dca.") + id.toUtf8();
+	const char *t = obs_module_text(key.constData());
+	return t && key != t ? QString::fromUtf8(t) : id;
+}
+
+QStringList Console::dcaMembers(const QString &id) const
+{
+	QStringList names;
+	for (const auto &s : tracks_)
+		if (inDca(id, s->role))
+			names << s->name;
+	return names;
+}
+
+void Console::applyDcas()
+{
+	for (auto &s : tracks_) {
+		float db = 0.0f;
+		bool mute = false;
+		for (const Dca &d : dcas_)
+			if (inDca(d.id, s->role)) {
+				db += d.db;
+				mute = mute || d.mute;
+			}
+		s->state->dcaDb = std::max(db, -100.0f);
+		s->state->dcaMute = mute;
+	}
+}
+
+void Console::setDcaDb(const QString &id, float db)
+{
+	for (Dca &d : dcas_)
+		if (d.id == id)
+			d.db = std::clamp(db, -100.0f, 10.0f);
+	applyDcas();
+	touched();
+}
+
+void Console::setDcaMute(const QString &id, bool mute)
+{
+	for (Dca &d : dcas_)
+		if (d.id == id)
+			d.mute = mute;
+	applyDcas();
+	touched();
 }
 
 /* ---------------------------------------------------------------- save */
@@ -569,17 +684,23 @@ obs_data_t *Console::saveStrip(const Strip &s)
 	obs_data_set_string(o, "id", s.id.toUtf8().constData());
 	obs_data_set_string(o, "name", s.name.toUtf8().constData());
 	obs_data_set_string(o, "color", s.color.name().toUtf8().constData());
-	obs_data_set_double(o, "volume", s.state->volumeDb.load());
-	obs_data_set_double(o, "pan", s.state->pan.load());
+	if (!s.role.isEmpty())
+		obs_data_set_string(o, "role", s.role.toUtf8().constData());
+	/* A glide in flight is saved at its destination, not where it is now. */
+	auto destination = [](float value, float target, float rate) { return rate > 0.0f ? target : value; };
+	obs_data_set_double(o, "volume",
+			    destination(s.state->volumeDb.load(), s.state->volumeTarget.load(), s.state->volumeRate.load()));
+	obs_data_set_double(o, "pan", destination(s.state->pan.load(), s.state->panTarget.load(), s.state->panRate.load()));
 	obs_data_set_bool(o, "mute", s.state->mute.load());
 	obs_data_set_bool(o, "solo", s.state->solo.load());
 	obs_data_set_int(o, "out", s.state->out.load());
 	if (s.kind == Kind::Out)
 		obs_data_set_bool(o, "listen", s.state->listen.load());
 	obs_data_array_t *sends = obs_data_array_create();
-	for (auto &v : s.state->send) {
+	for (size_t k = 0; k < s.state->send.size(); ++k) {
 		obs_data_t *x = obs_data_create();
-		obs_data_set_double(x, "db", v.load());
+		obs_data_set_double(x, "db", destination(s.state->send[k].load(), s.state->sendTarget[k].load(),
+							 s.state->sendRate[k].load()));
 		obs_data_array_push_back(sends, x);
 		obs_data_release(x);
 	}
@@ -619,6 +740,19 @@ obs_data_t *Console::saveDesk() const
 	writeStrips("tracks", tracks_);
 	writeStrips("returns", returns_);
 	writeStrips("outs", outs_);
+	obs_data_array_t *dcas = obs_data_array_create();
+	for (const Dca &d : dcas_) {
+		if (d.db == 0.0f && !d.mute)
+			continue;
+		obs_data_t *o = obs_data_create();
+		obs_data_set_string(o, "id", d.id.toUtf8().constData());
+		obs_data_set_double(o, "db", d.db);
+		obs_data_set_bool(o, "mute", d.mute);
+		obs_data_array_push_back(dcas, o);
+		obs_data_release(o);
+	}
+	obs_data_set_array(console, "dcas", dcas);
+	obs_data_array_release(dcas);
 	return console;
 }
 
@@ -666,7 +800,7 @@ bool Console::applyEffect(Strip *s, int position, obs_data_t *dev, QString *why)
 				old->set(p, obs_data_get_double(params, info[p].id.c_str()));
 		obs_data_release(params);
 		touched(true);
-		emit changed();
+		notifyChanged();
 		return true;
 	}
 	/* A plug-in's state is its own: a new one from the preset, the way a
@@ -679,9 +813,10 @@ bool Console::applyEffect(Strip *s, int position, obs_data_t *dev, QString *why)
 	}
 	fresh->setOn(old->on());
 	s->rack[static_cast<size_t>(position)] = std::move(fresh);
+	bumpStructure();
 	publish();
 	touched(true);
-	emit changed();
+	notifyChanged();
 	return true;
 }
 
@@ -709,9 +844,10 @@ bool Console::applyRack(Strip *s, obs_data_array_t *devices, QStringList *skippe
 		obs_data_release(dev);
 	}
 	s->rack = std::move(rack);
+	bumpStructure();
 	publish();
 	touched(true);
-	emit changed();
+	notifyChanged();
 	return true;
 }
 
@@ -773,6 +909,7 @@ bool Console::applyDesk(obs_data_t *desk, QString *why)
 		obs_data_array_release(outs);
 	}
 
+	bumpStructure();
 	stop();
 	saved_ = copy;
 	start();
@@ -807,7 +944,7 @@ bool Console::applyDesk(obs_data_t *desk, QString *why)
 	if (!ok && why)
 		*why = text("Preset.DeskFailed");
 	touched(true);
-	emit changed();
+	notifyChanged();
 	return ok;
 }
 
@@ -1220,9 +1357,10 @@ Strip *Console::addTrack()
 	s->color = kPalette[tracks_.size() % 8];
 	Strip *raw = s.get();
 	tracks_.push_back(std::move(s));
+	bumpStructure();
 	publish();
 	touched(true);
-	emit changed();
+	notifyChanged();
 	return raw;
 }
 
@@ -1237,9 +1375,10 @@ Strip *Console::addReturn()
 	s->color = kMuted;
 	Strip *raw = s.get();
 	returns_.push_back(std::move(s));
+	bumpStructure();
 	publish();
 	touched(true);
-	emit changed();
+	notifyChanged();
 	return raw;
 }
 
@@ -1257,12 +1396,13 @@ Strip *Console::addOut()
 		return nullptr;
 	Strip *raw = s.get();
 	outs_.push_back(std::move(s));
+	bumpStructure();
 	if (running()) {
 		attachOuts();
 		publish();
 	}
 	touched(true);
-	emit changed();
+	notifyChanged();
 	return raw;
 }
 
@@ -1290,11 +1430,12 @@ void Console::removeStrip(Kind kind, int index)
 			t->state->send[kMaxReturns - 1] = kSilentDb;
 		}
 	l.erase(l.begin() + index);
+	bumpStructure();
 	if (kind == Kind::Out)
 		attachOuts();
 	publish();
 	touched(true);
-	emit changed();
+	notifyChanged();
 }
 
 void Console::moveStrip(Kind kind, int from, int to)
@@ -1306,9 +1447,37 @@ void Console::moveStrip(Kind kind, int from, int to)
 	auto s = std::move(l[static_cast<size_t>(from)]);
 	l.erase(l.begin() + from);
 	l.insert(l.begin() + to, std::move(s));
+	bumpStructure();
 	publish();
 	touched(true);
-	emit changed();
+	notifyChanged();
+}
+
+std::vector<Strip *> Console::addStemTracks(const std::vector<QString> &files, QString *why)
+{
+	std::vector<Strip *> made;
+	QStringList failed;
+	for (const QString &file : files) {
+		QString err;
+		/* Read first (cached), so a bad file leaves no empty track behind. */
+		if (!stems::load(file, &err)) {
+			failed << QStringLiteral("%1: %2").arg(QFileInfo(file).fileName(), err);
+			continue;
+		}
+		Strip *s = addTrack();
+		if (!s)
+			break;
+		rename(s, stems::trackName(file));
+		Input in;
+		in.type = Input::Stem;
+		in.device = file;
+		in.label = QFileInfo(file).fileName();
+		setInput(s, in);
+		made.push_back(s);
+	}
+	if (why)
+		*why = failed.join(QStringLiteral("\n"));
+	return made;
 }
 
 void Console::rename(Strip *s, const QString &name)
@@ -1324,7 +1493,7 @@ void Console::rename(Strip *s, const QString &name)
 					    uniqueSourceName(wanted, s->source->source).toUtf8().constData());
 	}
 	touched(true);
-	emit changed();
+	notifyChanged();
 }
 
 void Console::setColor(Strip *s, const QColor &color)
@@ -1333,7 +1502,18 @@ void Console::setColor(Strip *s, const QColor &color)
 		return;
 	s->color = color;
 	touched(true);
-	emit changed();
+	notifyChanged();
+}
+
+void Console::setRole(Strip *s, const QString &role)
+{
+	if (!s || s->role == role)
+		return;
+	s->role = role.left(32);
+	applyDcas();
+	bumpStructure(); /* the runner sees a relabel at once (its roles come from the structure) */
+	touched(true);
+	notifyChanged();
 }
 
 void Console::setInput(Strip *s, const Input &input)
@@ -1346,9 +1526,20 @@ void Console::setInput(Strip *s, const Input &input)
 	s->state->tone = input.type == Input::Tone;
 	if (!sameSource)
 		s->source = createInputSource(input, s->name);
+	if (input.type == Input::Stem) {
+		if (!s->stem || s->stem->path != QFileInfo(input.device).absoluteFilePath()) {
+			QString why;
+			s->stem = stems::load(input.device, &why);
+			if (!s->stem)
+				obs_log(LOG_WARNING, "mixing console: stem for '%s' not loaded: %s", s->name.toUtf8().constData(),
+					why.toUtf8().constData());
+		}
+	} else {
+		s->stem.reset();
+	}
 	publish();
 	touched(true);
-	emit changed();
+	notifyChanged();
 }
 
 bool Console::contains(const Strip *strip) const
@@ -1371,18 +1562,42 @@ Strip *Console::byId(const QString &id)
 
 std::shared_ptr<dsp::Device> Console::addDevice(Strip *s, const std::string &type, int position)
 {
+	/* An effect added by hand fades in too, after running warm. */
+	return addDevice(s, type, position, nullptr, true, true);
+}
+
+std::shared_ptr<dsp::Device> Console::addDevice(Strip *s, const std::string &type, int position, obs_data_t *params,
+						bool on, bool warm)
+{
 	if (!s || s->rack.size() >= kMaxRack)
 		return nullptr;
 	std::shared_ptr<dsp::Device> d = makeDevice(type, s);
 	if (!d)
 		return nullptr;
 	d->prepare(sampleRate());
+	/* Its values go in before it can be heard, so it never plays at its defaults. */
+	if (params) {
+		const auto &info = d->params();
+		for (size_t p = 0; p < info.size(); ++p)
+			if (obs_data_has_user_value(params, info[p].id.c_str()))
+				d->set(p, obs_data_get_double(params, info[p].id.c_str()));
+	}
+	/* A rack that is resting (or a desk that hasn't played yet) takes it at once:
+	   nothing is playing, so there is nothing to protect. */
+	const bool silentNow = !running() || !graphRan_.load() || rackResting(s);
+	if (!on)
+		d->setOn(false);
+	else if (warm && !silentNow)
+		d->setOnWarm();
+	else
+		d->setOn(true);
 	const int n = static_cast<int>(s->rack.size());
 	const int at = position < 0 || position > n ? n : position;
 	s->rack.insert(s->rack.begin() + at, d);
+	bumpStructure();
 	publish();
 	touched(true);
-	emit changed();
+	notifyChanged();
 	return d;
 }
 
@@ -1403,10 +1618,46 @@ void Console::removeDevice(Strip *s, int position)
 {
 	if (!s || position < 0 || position >= static_cast<int>(s->rack.size()))
 		return;
+	const std::shared_ptr<dsp::Device> dev = s->rack[static_cast<size_t>(position)];
+	const std::shared_ptr<dsp::Device> before =
+		position + 1 < static_cast<int>(s->rack.size()) ? s->rack[static_cast<size_t>(position) + 1] : nullptr;
 	s->rack.erase(s->rack.begin() + position);
+	bumpStructure();
+	deviceGlides_.erase(std::remove_if(deviceGlides_.begin(), deviceGlides_.end(),
+					   [&](const DeviceGlide &g) { return g.device == dev; }),
+			    deviceGlides_.end());
+	bool kept = false;
+	for (auto &g : s->ghosts)
+		if (g.device == dev) {
+			g.returning = false; /* a move in progress becomes a removal */
+			kept = true;
+		}
+	/* While the rack plays, the effect stays in the audio graph, fading to
+	   bypass (and delaying as it did, if it has latency) until it is done; a
+	   resting rack, or an effect already off with no latency, goes at once. */
+	const bool audible = running() && graphRan_.load() && !rackResting(s);
+	if (!kept && audible && !(dev->fadedOut() && dev->latency() == 0)) {
+		dev->retire(true);
+		/* Room for another: only a ghost that has finished fading out and is not on its way
+		   back in may be dropped to make it (never one that is still fading: that would be
+		   a click). Over the hard limit the oldest finished one goes; if none has finished
+		   they all keep waiting, which is a few more effects in the audio graph for 15 ms. */
+		constexpr size_t kGhostSoftLimit = 8, kGhostHardLimit = 32;
+		while (s->ghosts.size() >= kGhostSoftLimit) {
+			auto it = std::find_if(s->ghosts.begin(), s->ghosts.end(),
+					       [](const Strip::Ghost &g) { return !g.returning && g.device->fadedOut(); });
+			if (it == s->ghosts.end())
+				break;
+			s->ghosts.erase(it);
+		}
+		if (s->ghosts.size() < kGhostHardLimit)
+			s->ghosts.push_back({dev, before, false, std::chrono::steady_clock::now()});
+		else
+			dev->retire(true, true); /* (can't happen in practice: it would be 32 unfinished fades) */
+	}
 	publish();
 	touched(true);
-	emit changed();
+	notifyChanged();
 }
 
 void Console::moveDevice(Strip *s, int from, int to)
@@ -1415,11 +1666,82 @@ void Console::moveDevice(Strip *s, int from, int to)
 	if (from < 0 || from >= n || to < 0 || to >= n || from == to)
 		return;
 	auto d = s->rack[static_cast<size_t>(from)];
+	const std::shared_ptr<dsp::Device> before = from + 1 < n ? s->rack[static_cast<size_t>(from) + 1] : nullptr;
 	s->rack.erase(s->rack.begin() + from);
 	s->rack.insert(s->rack.begin() + to, d);
+	bumpStructure();
+	bool kept = false;
+	for (auto &g : s->ghosts)
+		if (g.device == d)
+			kept = true; /* moved again while it waits: it keeps its first place */
+	/* A move briefly sounds like the rack without this effect: it fades out
+	   where it was and, when that is done, back in (warm) where it is now. A
+	   rack that is resting, or an effect that is off, moves at once. */
+	if (!kept && d->on() && running() && graphRan_.load() && !rackResting(s)) {
+		d->retire(true);
+		s->ghosts.push_back({d, before, true, std::chrono::steady_clock::now()});
+	}
 	publish();
 	touched(true);
-	emit changed();
+	notifyChanged();
+}
+
+void Console::beginBatch()
+{
+	++batch_;
+}
+
+void Console::endBatch()
+{
+	if (batch_ <= 0 || --batch_ > 0)
+		return;
+	if (batchPublish_) {
+		batchPublish_ = false;
+		publish();
+	}
+	if (batchChanged_) {
+		batchChanged_ = false;
+		emit changed();
+	}
+}
+
+void Console::notifyChanged()
+{
+	if (batch_ > 0)
+		batchChanged_ = true;
+	else
+		emit changed();
+}
+
+bool Console::rackResting(const Strip *s) const
+{
+	return s && running() && graphRan_.load() && s->state->resting.load();
+}
+
+std::vector<std::shared_ptr<dsp::Device>> Console::audioRack(const Strip &s) const
+{
+	if (s.ghosts.empty())
+		return s.rack;
+	std::vector<std::shared_ptr<dsp::Device>> out;
+	out.reserve(s.rack.size() + s.ghosts.size());
+	auto returning = [&](const dsp::Device *d) {
+		for (const auto &g : s.ghosts)
+			if (g.returning && g.device.get() == d)
+				return true;
+		return false;
+	};
+	for (const auto &d : s.rack) {
+		/* Ghosts keep the place they had: in front of the effect they sat before. */
+		for (const auto &g : s.ghosts)
+			if (g.before == d)
+				out.push_back(g.device);
+		if (!returning(d.get())) /* a moving effect is at its old place until it has faded */
+			out.push_back(d);
+	}
+	for (const auto &g : s.ghosts)
+		if (!g.before || std::find(s.rack.begin(), s.rack.end(), g.before) == s.rack.end())
+			out.push_back(g.device);
+	return out;
 }
 
 void Console::touched(bool structural)
@@ -1439,6 +1761,8 @@ void Console::touched(bool structural)
 	}();
 	if (!running())
 		return;
+	if (!structural)
+		emit valuesChanged();
 	if (structural) {
 		if (!timer->isActive() || timer->remainingTime() > 2000)
 			timer->start(2000);
@@ -1447,7 +1771,8 @@ void Console::touched(bool structural)
 	}
 }
 
-float Console::outVolumeDb(const Strip *out) const
+/* OBS's own volume on the out's source, in dB (the operator's). */
+float Console::outObsDb(const Strip *out) const
 {
 	if (!out || !out->source)
 		return 0.0f;
@@ -1455,10 +1780,37 @@ float Console::outVolumeDb(const Strip *out) const
 	return v <= 0.0f ? kSilentDb - 1 : static_cast<float>(dsp::gainToDb(v));
 }
 
+/* What the out plays at: OBS's volume plus the desk's own trim (the level an
+   Autopilot run glides, ramped per sample in the audio thread; see setControl). */
+float Console::outVolumeDb(const Strip *out) const
+{
+	if (!out || !out->source)
+		return 0.0f;
+	const float obs = outObsDb(out);
+	const float trim = out->state->volumeDb.load();
+	if (obs < kSilentDb || !std::isfinite(trim))
+		return obs;
+	return obs + trim;
+}
+
+/* The out's level, as the operator sets it: OBS's volume is set so that with
+   the desk's trim the out plays at `db`. A trim that can't be made up by an
+   OBS volume in range is cleared (a jump, at the operator's hand). */
 void Console::setOutVolumeDb(Strip *out, float db)
 {
-	if (out && out->source)
-		obs_source_set_volume(out->source->source, fromDb(db));
+	if (!out || !out->source)
+		return;
+	StripState &st = *out->state;
+	float trim = st.volumeDb.load();
+	if (!std::isfinite(trim) || trim == 0.0f || db - trim > 6.0f || db - trim < kSilentDb) {
+		if (trim != 0.0f) {
+			st.volumeRate.store(0.0f);
+			st.volumeTarget.store(0.0f);
+			st.volumeDb.store(0.0f);
+		}
+		trim = 0.0f;
+	}
+	obs_source_set_volume(out->source->source, fromDb(db - trim));
 }
 
 bool Console::outMuted(const Strip *out) const
@@ -1533,21 +1885,441 @@ QString Console::listenRouteText() const
 	return text("Asio.ListenObs").arg(QString::fromUtf8(name && *name ? name : "Default"));
 }
 
+/* ---------------------------------------------------------------- glides */
+
+namespace {
+
+/* The moving controls of a strip (published value away from its target at a
+   positive rate). */
+bool moving(float value, float target, float rate)
+{
+	return rate > 0.0f && std::fabs(value - target) > 1e-3f;
+}
+
+bool stripMoving(const StripState &st)
+{
+	if (moving(st.volumeDb.load(), st.volumeTarget.load(), st.volumeRate.load()) ||
+	    moving(st.pan.load(), st.panTarget.load(), st.panRate.load()))
+		return true;
+	for (size_t r = 0; r < kMaxReturns; ++r)
+		if (moving(st.send[r].load(), st.sendTarget[r].load(), st.sendRate[r].load()))
+			return true;
+	return false;
+}
+
+} // namespace
+
+void Console::setControl(Strip *s, Control c, float target, float seconds)
+{
+	if (!s || !contains(s) || !std::isfinite(target))
+		return;
+	StripState &st = *s->state;
+	const bool instant = !(seconds > 0.0f);
+	/* An instant move writes the published value first (the audio thread takes
+	   a change to it as a jump and drops any glide); a glide writes the rate
+	   before the target, so a block never sees the old rate with the new target. */
+	auto glide = [&](std::atomic<float> &value, std::atomic<float> &tgt, std::atomic<float> &rate, float to) {
+		if (instant) {
+			value.store(to);
+			rate.store(0.0f);
+			tgt.store(to);
+		} else {
+			rate.store(dsp::glideRate(value.load(), to, seconds));
+			tgt.store(to);
+		}
+	};
+	switch (c) {
+	case Control::Volume: {
+		const float to = std::clamp(target, -100.0f, 6.0f);
+		if (s->kind == Kind::Out) {
+			/* The out's own level is OBS's source volume, which stays the
+			   operator's. A glide moves the desk's trim inside the out stage
+			   instead (ramped per sample by the audio thread, no steps);
+			   the trim's destination is saved with the strip. An instant
+			   move sets OBS's volume (the operator's hand). */
+			s->outGlide.target = to;
+			if (instant) {
+				s->outGlide.active = false;
+				st.volumeRate.store(0.0f);
+				st.volumeTarget.store(st.volumeDb.load());
+				setOutVolumeDb(s, to);
+				s->outSeenDb = outObsDb(s);
+				s->outSeen = true;
+			} else {
+				const float trimTo = std::clamp(to - outObsDb(s), -100.0f, 24.0f);
+				st.volumeRate.store(dsp::glideRate(st.volumeDb.load(), trimTo, seconds));
+				st.volumeTarget.store(trimTo);
+				s->outGlide.active = true;
+			}
+		} else {
+			glide(st.volumeDb, st.volumeTarget, st.volumeRate, to);
+		}
+		break;
+	}
+	case Control::Pan:
+		glide(st.pan, st.panTarget, st.panRate, std::clamp(target, -1.0f, 1.0f));
+		break;
+	case Control::Send0:
+	case Control::Send1:
+	case Control::Send2:
+	case Control::Send3: {
+		const size_t r = static_cast<size_t>(c) - static_cast<size_t>(Control::Send0);
+		glide(st.send[r], st.sendTarget[r], st.sendRate[r], std::clamp(target, -100.0f, 6.0f));
+		break;
+	}
+	case Control::Mute:
+		if (s->kind == Kind::Out)
+			setOutMuted(s, target > 0.5f);
+		else
+			st.mute.store(target > 0.5f);
+		break;
+	case Control::Solo:
+		st.solo.store(target > 0.5f);
+		break;
+	}
+	touched(false); /* emits valuesChanged */
+}
+
+void Console::operatorTouched(Strip *s, Control c)
+{
+	if (!s || !contains(s))
+		return;
+	StripState &st = *s->state;
+	st.controlGen[static_cast<size_t>(c)].fetch_add(1);
+	/* The glide stops where the control is now. */
+	auto stop = [](std::atomic<float> &value, std::atomic<float> &tgt, std::atomic<float> &rate) {
+		rate.store(0.0f);
+		tgt.store(value.load());
+	};
+	switch (c) {
+	case Control::Volume:
+		if (s->kind == Kind::Out)
+			s->outGlide.active = false;
+		stop(st.volumeDb, st.volumeTarget, st.volumeRate);
+		break;
+	case Control::Pan:
+		stop(st.pan, st.panTarget, st.panRate);
+		break;
+	case Control::Send0:
+	case Control::Send1:
+	case Control::Send2:
+	case Control::Send3: {
+		const size_t r = static_cast<size_t>(c) - static_cast<size_t>(Control::Send0);
+		stop(st.send[r], st.sendTarget[r], st.sendRate[r]);
+		break;
+	}
+	default:
+		break;
+	}
+	emit operatorTouch(s->id, static_cast<int>(c), -1);
+}
+
+void Console::operatorTouchedDevice(Strip *s, int pos)
+{
+	if (!s || !contains(s) || pos < 0 || pos >= static_cast<int>(s->rack.size()))
+		return;
+	const std::shared_ptr<dsp::Device> dev = s->rack[static_cast<size_t>(pos)];
+	dev->bumpGeneration();
+	deviceGlides_.erase(std::remove_if(deviceGlides_.begin(), deviceGlides_.end(),
+					   [&](const DeviceGlide &g) { return g.device == dev; }),
+			    deviceGlides_.end());
+	emit operatorTouch(s->id, -1, pos);
+}
+
+void Console::deviceEdited(const dsp::Device *device)
+{
+	for (auto *list : {&tracks_, &returns_, &outs_})
+		for (auto &sp : *list)
+			for (size_t pos = 0; pos < sp->rack.size(); ++pos)
+				if (sp->rack[pos].get() == device) {
+					operatorTouchedDevice(sp.get(), static_cast<int>(pos));
+					return;
+				}
+	/* Not in a rack (being removed): the device still shows the touch. */
+	const_cast<dsp::Device *>(device)->bumpGeneration();
+}
+
+uint32_t Console::controlGeneration(const Strip *s, Control c) const
+{
+	return s ? s->state->controlGen[static_cast<size_t>(c)].load() : 0;
+}
+
+void Console::glideDeviceParams(Strip *s, int pos, const std::vector<std::pair<size_t, double>> &targets, float seconds)
+{
+	if (!s || !contains(s) || pos < 0 || pos >= static_cast<int>(s->rack.size()))
+		return;
+	const std::shared_ptr<dsp::Device> dev = s->rack[static_cast<size_t>(pos)];
+	if (!(seconds > 0.0f)) {
+		dev->setMany(targets);
+		emit valuesChanged();
+		return;
+	}
+	const auto &info = dev->params();
+	DeviceGlide glide;
+	glide.stripId = s->id;
+	glide.device = dev;
+	glide.seconds = seconds;
+	glide.start = std::chrono::steady_clock::now();
+	for (const auto &t : targets) {
+		if (t.first >= info.size())
+			continue;
+		const dsp::ParamInfo &pi = info[t.first];
+		double to = std::clamp(t.second, pi.min, pi.max);
+		const bool jump = pi.scale == dsp::Scale::Enum || pi.scale == dsp::Scale::Toggle;
+		if (jump)
+			to = std::round(to);
+		const double from = dev->get(t.first);
+		if (to == from)
+			continue;
+		glide.items.push_back({t.first, from, to, jump, pi.scale == dsp::Scale::Log && from > 0.0 && to > 0.0});
+	}
+	/* An earlier glide of this effect goes on from where it is, to where it was going. */
+	for (auto it = deviceGlides_.begin(); it != deviceGlides_.end();) {
+		if (it->device != dev) {
+			++it;
+			continue;
+		}
+		for (const auto &old : it->items) {
+			const bool again = std::any_of(glide.items.begin(), glide.items.end(),
+						       [&](const DeviceGlide::Item &i) { return i.index == old.index; });
+			const double from = dev->get(old.index);
+			if (!again && from != old.to)
+				glide.items.push_back({old.index, from, old.to, old.jump, old.log && from > 0.0});
+		}
+		it = deviceGlides_.erase(it);
+	}
+	if (!glide.items.empty())
+		deviceGlides_.push_back(std::move(glide));
+}
+
+void Console::stepDeviceGlides()
+{
+	const auto now = std::chrono::steady_clock::now();
+	for (size_t i = 0; i < deviceGlides_.size();) {
+		DeviceGlide &g = deviceGlides_[i];
+		const Strip *strip = byId(g.stripId);
+		if (!strip || std::find(strip->rack.begin(), strip->rack.end(), g.device) == strip->rack.end()) {
+			deviceGlides_.erase(deviceGlides_.begin() + static_cast<long>(i));
+			continue;
+		}
+		const double t = std::chrono::duration<double>(now - g.start).count() / g.seconds;
+		std::vector<std::pair<size_t, double>> values;
+		values.reserve(g.items.size());
+		for (const auto &item : g.items) {
+			if (t >= 1.0)
+				values.emplace_back(item.index, item.to);
+			else if (!item.jump)
+				values.emplace_back(item.index, item.log ? item.from * std::pow(item.to / item.from, t)
+									 : item.from + (item.to - item.from) * t);
+		}
+		g.device->setMany(values); /* one lock for the whole effect */
+		if (t >= 1.0)
+			deviceGlides_.erase(deviceGlides_.begin() + static_cast<long>(i));
+		else
+			++i;
+	}
+}
+
+bool Console::overBudget(const Strip *s) const
+{
+	if (!s || !s->state->overBudget.load())
+		return false;
+	/* A return's flag means "has latency"; that only matters on air. */
+	for (const auto &r : returns_)
+		if (r.get() == s)
+			return dsp::returnOverBudget(1, live());
+	return true;
+}
+
+bool Console::live() const
+{
+	return obs_frontend_streaming_active() || obs_frontend_recording_active();
+}
+
+/* Effects fading out of the audio graph: dropped when they are done. */
+void Console::serviceGhosts()
+{
+	const auto now = std::chrono::steady_clock::now();
+	bool any = false;
+	for (auto *list : {&tracks_, &returns_, &outs_})
+		for (auto &sp : *list) {
+			Strip &s = *sp;
+			if (s.ghosts.empty())
+				continue;
+			const bool resting = rackResting(&s);
+			for (auto it = s.ghosts.begin(); it != s.ghosts.end();) {
+				const bool done = it->device->fadedOut();
+				const bool late = now - it->since > std::chrono::milliseconds(500);
+				bool leave;
+				if (it->returning) {
+					/* A move: back in at its new place, warm, once it has faded (or at once while resting). */
+					leave = resting || done || late;
+					if (leave)
+						it->device->retire(false, resting);
+				} else {
+					/* A removal: once faded, it goes after its own latency has played out (plus a margin
+					   for the UI tick); a rack that rests, or a fade that never ran, ends it at once. */
+					if (done && it->doneAt.time_since_epoch().count() == 0)
+						it->doneAt = now;
+					const double lagS = static_cast<double>(it->device->latency()) / std::max(1.0, sampleRate()) + 0.1;
+					const bool played = done && now - it->doneAt >= std::chrono::duration<double>(lagS);
+					leave = resting || (done && it->device->latency() == 0) || played ||
+						(!done && late && (!(running() && graphRan_.load()) || now - it->since > std::chrono::seconds(5)));
+				}
+				if (leave) {
+					it = s.ghosts.erase(it);
+					any = true;
+				} else {
+					++it;
+				}
+			}
+		}
+	if (any)
+		publish();
+}
+
+double Console::distortionLimitDb(const QString &role)
+{
+	return dsp::distortionLimitDb(role.toStdString());
+}
+
+double Console::driveCapDb(const QString &role)
+{
+	return dsp::driveCapDb(role.toStdString());
+}
+
+/* The saturation watchdog (UI thread; the rules are dsp/satguard.hpp). An
+   effect that stays 3 dB over the distortion limit for 2 s (the singer got
+   louder than at setup) has its drive turned down 1 dB, ramped, never up. */
+void Console::watchSaturation(double dt)
+{
+	std::unordered_set<const dsp::Device *> present;
+	for (auto *list : {&tracks_, &returns_, &outs_})
+		for (auto &sp : *list) {
+			Strip &s = *sp;
+			for (size_t pos = 0; pos < s.rack.size(); ++pos) {
+				dsp::Device *dev = s.rack[pos].get();
+				const float dist = dev->distortionDb();
+				if (!std::isfinite(dist))
+					continue;
+				const int drive = dev->find("drive");
+				if (drive < 0)
+					continue;
+				present.insert(dev);
+				const double now = dev->get(static_cast<size_t>(drive));
+				bool half = false;
+				const double next = satWatch_[dev].step(dist, now, dev->on(), s.role.toStdString(), dt, &half);
+				if (next < 0.0)
+					continue;
+				glideDeviceParams(&s, static_cast<int>(pos), {{static_cast<size_t>(drive), next}}, 0.5f);
+				blog(LOG_INFO, "[studio-mixer] saturation on '%s' over its limit (%.1f dB): drive %.1f -> %.1f dB",
+				     s.name.toUtf8().constData(), static_cast<double>(dist), now, next);
+				emit saturationLowered(s.id, next, half);
+			}
+		}
+	for (auto it = satWatch_.begin(); it != satWatch_.end();)
+		it = present.count(it->first) ? std::next(it) : satWatch_.erase(it);
+}
+
+/* The UI tick, every 33 ms while the desk runs. */
+void Console::tick()
+{
+	if (!running())
+		return;
+	++tickCount_;
+	const auto now = std::chrono::steady_clock::now();
+	double dt = lastTick_.time_since_epoch().count() == 0 ? 0.033 : std::chrono::duration<double>(now - lastTick_).count();
+	dt = std::clamp(dt, 0.0, 0.5);
+	lastTick_ = now;
+
+	bool active = false;
+	/* Faders, pans and sends glide on the audio thread: the UI only watches. */
+	for (auto *list : {&tracks_, &returns_, &outs_})
+		for (auto &sp : *list)
+			if (stripMoving(*sp->state))
+				active = true;
+
+	/* The outs: their level and mute are OBS's own. A glide steps the source
+	   volume; a change we didn't make is the operator's (or OBS's mixer). */
+	for (auto &op : outs_) {
+		Strip &o = *op;
+		if (!o.source)
+			continue;
+		const float db = outObsDb(&o); /* OBS's own volume: the desk's trim glides apart from it */
+		const bool muted = outMuted(&o);
+		if (o.outSeen) {
+			if (std::fabs(db - o.outSeenDb) > 0.02f) {
+				o.outGlide.active = false;
+				o.state->volumeRate.store(0.0f);
+				o.state->volumeTarget.store(o.state->volumeDb.load());
+				o.state->controlGen[static_cast<size_t>(Control::Volume)].fetch_add(1);
+				emit operatorTouch(o.id, static_cast<int>(Control::Volume), -1);
+			}
+			if (muted != o.outSeenMuted) {
+				o.state->controlGen[static_cast<size_t>(Control::Mute)].fetch_add(1);
+				emit operatorTouch(o.id, static_cast<int>(Control::Mute), -1);
+			}
+		}
+		/* The trim glides on the audio thread; here only to know when it is there. */
+		if (o.outGlide.active) {
+			if (moving(o.state->volumeDb.load(), o.state->volumeTarget.load(), o.state->volumeRate.load()))
+				active = true;
+			else
+				o.outGlide.active = false;
+		}
+		o.outSeenDb = outObsDb(&o);
+		o.outSeenMuted = muted;
+		o.outSeen = true;
+	}
+
+	if (!deviceGlides_.empty()) {
+		stepDeviceGlides();
+		active = true;
+	}
+	serviceGhosts();
+
+	watchAccum_ += dt;
+	if (watchAccum_ >= 0.2) {
+		watchSaturation(watchAccum_);
+		watchAccum_ = 0.0;
+	}
+
+	/* The widgets refresh on every tick while something moves, and once more
+	   when it stops (they read the final values then). */
+	if (active || glidesWere_)
+		emit valuesChanged();
+	if (active != glidesWere_) {
+		glidesWere_ = active;
+		emit glidesActive(active);
+	}
+}
+
 /* ---------------------------------------------------------------- hand-off */
 
 void Console::publish()
 {
 	if (!running())
 		return;
+	if (batch_ > 0) { /* one publish for the whole batch */
+		batchPublish_ = true;
+		return;
+	}
+	applyDcas(); /* tracks added, removed or reloaded: their DCAs again */
 	auto graph = std::make_shared<Graph>();
 	std::vector<obs_source_t *> inputs;
-	auto add = [](std::vector<Graph::Node> &nodes, std::vector<std::unique_ptr<Strip>> &strips) {
+	auto add = [this](std::vector<Graph::Node> &nodes, std::vector<std::unique_ptr<Strip>> &strips) {
 		for (auto &s : strips)
-			nodes.push_back({s->state, s->rack, s->source});
+			nodes.push_back({s->state, audioRack(*s), s->source, s->stem});
 	};
 	add(graph->tracks, tracks_);
 	add(graph->returns, returns_);
 	add(graph->outs, outs_);
+	/* The stem transport runs as long as the longest stem on the desk. */
+	uint64_t stemFrames = 0;
+	for (auto &t : tracks_)
+		if (t->stem)
+			stemFrames = std::max(stemFrames, t->stem->frames);
+	stems::Transport::instance().setLength(stemFrames, static_cast<uint32_t>(sampleRate()));
 	for (auto &t : tracks_)
 		if (t->source)
 			inputs.push_back(t->source->source);
@@ -1606,6 +2378,7 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 	if (!live_)
 		return false;
 	Graph &g = *live_;
+	graphRan_.store(true, std::memory_order_relaxed);
 
 #ifdef STUDIO_MIXER_HAVE_SSE
 	/* Flush denormals while we run (tails decaying to nothing are slow otherwise). */
@@ -1645,18 +2418,53 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 	lastTs_ = ts;
 	blockTs.store(ts);
 
+	/* The latency budget in samples, fixed for every strip (tracks, returns
+	   and outs) and recomputed only when the rate changes, so one rack's
+	   latency never moves another strip. */
+	if (rate != budgetRate_) {
+		budgetRate_ = rate;
+		budgetSamples_ = std::min(static_cast<int>(static_cast<double>(rate) * kLatencyBudgetMs / 1000.0 + 0.5),
+					  static_cast<int>(dsp::LineUp::kSize) - 1);
+		for (auto *nodes : {&g.tracks, &g.returns, &g.outs})
+			for (auto &n : *nodes)
+				n.state->lineUp.reset();
+	}
+	/* Faders, pans and sends step toward their targets. The audio thread owns
+	   the current values and publishes them for the UI. */
+	{
+		const double blockDt = static_cast<double>(N) / static_cast<double>(rate);
+		auto step = [&](StripState &st, bool sends) {
+			st.volSlot.advance(st.volumeDb, st.volumeTarget, st.volumeRate, blockDt);
+			st.panSlot.advance(st.pan, st.panTarget, st.panRate, blockDt);
+			if (sends)
+				for (size_t r = 0; r < kMaxReturns; ++r)
+					st.sendSlot[r].advance(st.send[r], st.sendTarget[r], st.sendRate[r], blockDt);
+		};
+		for (auto &t : g.tracks)
+			step(*t.state, true);
+		for (auto &r : g.returns)
+			step(*r.state, false);
+		/* An out's volumeDb is its trim (the desk's own, under OBS's volume). */
+		for (auto &o : g.outs)
+			o.state->volSlot.advance(o.state->volumeDb, o.state->volumeTarget, o.state->volumeRate, blockDt);
+	}
+
 	/* A rack fed nothing but digital silence for longer than its tails leaves
 	   the (silent) block as it is, so an unused console costs next to nothing.
 	   Latency still counts, so tracks stay lined up. */
 	const int restBlocks = static_cast<int>(rate * kRestSeconds / N);
 	auto runRack = [&](StripState &st, const std::vector<std::shared_ptr<dsp::Device>> &rack, float *l, float *r) {
-		if (rack.empty())
+		if (rack.empty()) {
+			st.resting.store(false, std::memory_order_relaxed);
 			return;
+		}
 		if (!silent(l, r, N))
 			st.silentBlocks = 0;
 		else if (st.silentBlocks < restBlocks)
 			++st.silentBlocks;
-		if (st.silentBlocks >= restBlocks && st.restOut && canRest(rack))
+		const bool resting = st.silentBlocks >= restBlocks && st.restOut && canRest(rack);
+		st.resting.store(resting, std::memory_order_relaxed);
+		if (resting)
 			return;
 		for (auto &d : rack) {
 			d->process(l, r, static_cast<int>(N));
@@ -1664,6 +2472,15 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 				sanitize(l, r, N);
 		}
 		st.restOut = silent(l, r, N);
+	};
+	/* After a strip's rack has run: its latency against the budget, scheduled
+	   so the line-up changes at the exact sample the changed audio arrives. */
+	auto lineUpRack = [&](StripState &st, const std::vector<std::shared_ptr<dsp::Device>> &rack) {
+		int lat = 0;
+		for (auto &d : rack)
+			lat += d->effectiveLatency();
+		st.overBudget.store(st.lineUp.setRackLatency(lat, budgetSamples_), std::memory_order_relaxed);
+		return lat;
 	};
 
 	const size_t nRet = std::min<size_t>(g.returns.size(), kMaxReturns);
@@ -1677,8 +2494,21 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 	for (auto &r : g.returns)
 		returnSolo = returnSolo || r.state->solo.load();
 
-	/* Inputs and racks; the longest rack sets the line-up delay. */
-	int maxLatency = 0;
+	/* Stems: every one from the same playhead this block. */
+	stems::Transport &transport = stems::Transport::instance();
+	const bool stemsPlaying = transport.playing();
+	const uint64_t stemFrom = transport.blockStart();
+	const uint64_t stemLength = transport.length();
+	const bool stemLoop = transport.loop();
+
+	/* The Copilot runs this block (and knows the block's length). */
+	const bool copilot = copilotOn_.load(std::memory_order_relaxed);
+	if (rate != copilotRate_) {
+		copilotCore_.prepare(static_cast<double>(rate), N);
+		copilotRate_ = rate;
+	}
+
+	/* Inputs and racks. */
 	/* Sized by publish() on the UI thread: nothing is allocated here. */
 	std::vector<int> &latency = g.latency;
 	for (size_t ti = 0; ti < g.tracks.size(); ++ti) {
@@ -1716,12 +2546,36 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 			}
 			st.tonePhase = std::fmod(st.tonePhase, 2.0 * dsp::kPi);
 		}
+		if (t.stem && stemsPlaying)
+			stems::readClip(*t.stem, stemFrom, N, stemLength, stemLoop, st.buf[0], st.buf[1]);
+		/* The Analyzer hears the input before the rack (what Auto EQ corrects). */
+		if (analysis::tapping.load(std::memory_order_relaxed)) {
+			const uint64_t w = st.tapWritten.load(std::memory_order_relaxed);
+			for (size_t i = 0; i < N; ++i) {
+				const uint64_t at = (w + i) % StripState::kTapSize;
+				st.tap[0][at].store(st.buf[0][i], std::memory_order_relaxed);
+				st.tap[1][at].store(st.buf[1][i], std::memory_order_relaxed);
+			}
+			st.tapWritten.store(w + N, std::memory_order_release);
+		}
 		runRack(st, t.rack, st.buf[0], st.buf[1]);
-		for (auto &d : t.rack)
-			latency[ti] += d->latency();
-		maxLatency = std::max(maxLatency, latency[ti]);
+		/* ...and after it, before the fader (the level the effects made). */
+		if (analysis::tapping.load(std::memory_order_relaxed)) {
+			const uint64_t w = st.postWritten.load(std::memory_order_relaxed);
+			for (size_t i = 0; i < N; ++i) {
+				const uint64_t at = (w + i) % StripState::kTapSize;
+				st.postTap[0][at].store(st.buf[0][i], std::memory_order_relaxed);
+				st.postTap[1][at].store(st.buf[1][i], std::memory_order_relaxed);
+			}
+			st.postWritten.store(w + N, std::memory_order_release);
+		}
+		/* The Copilot measures each track here too: after the rack, before the fader. */
+		if (copilot)
+			copilotCore_.measure(st.copilot, st.buf[0], st.buf[1], N);
+		latency[ti] = lineUpRack(st, t.rack);
 	}
-	maxLatency = std::min(maxLatency, static_cast<int>(kPdcSize) - 1);
+	if (stemsPlaying)
+		transport.advance(stemFrom, N);
 
 	auto ramp = [](double from, double to, size_t i) { return from + (to - from) * (static_cast<double>(i + 1) / N); };
 	auto raisePeak = [](std::atomic<float> &peak, float v) {
@@ -1729,28 +2583,117 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 			peak.store(v);
 	};
 
+	/* The Copilot: every track's automatic gain, once per block (it reacts
+	   within this block or the next: under 50 ms). Off: each gain folds into
+	   its fader once (the mix stays as it is), then stays 0. */
+	if (copilot) {
+		/* Just switched on: every track's fader base is taken again. */
+		if (!copilotWasOn_)
+			for (auto &t : g.tracks)
+				t.state->copilot.baseSet = false;
+		copilotCore_.aloneS = copilotAlone_.load(std::memory_order_relaxed);
+		copilotCore_.frozen = copilotFrozen_.load(std::memory_order_relaxed);
+		/* The rules cross in groups: a group written by one SetCopilot (seq even again) is taken whole in one
+		   block, so two tracks given orders together start their fades in the same block. */
+		auto readRules = [&g](std::vector<CopilotRule> &into) {
+			into.resize(g.tracks.size());
+			for (size_t ti = 0; ti < g.tracks.size(); ++ti) {
+				StripState &st = *g.tracks[ti].state;
+				CopilotRule &rule = into[ti];
+				rule.managed = st.copilotManaged.load(std::memory_order_relaxed);
+				rule.lead = st.copilotLead.load(std::memory_order_relaxed);
+				rule.vocal = st.copilotVocal.load(std::memory_order_relaxed);
+				rule.placeLu = st.copilotPlace.load(std::memory_order_relaxed);
+				rule.fadeS = st.copilotFadeS.load(std::memory_order_relaxed);
+				rule.fadeGen = st.copilotFadeGen.load(std::memory_order_relaxed);
+				rule.rebaseGen = st.copilotRebaseGen.load(std::memory_order_relaxed);
+				rule.handsOff = st.copilotHandsOff.load(std::memory_order_relaxed);
+			}
+		};
+		const uint32_t seq = copilotSeq_.load(std::memory_order_acquire);
+		if (copilotRules_.size() != g.tracks.size() || !copilotWasOn_)
+			copilotSeenSeq_ = 0xffffffffu;
+		if (!(seq & 1u) && seq != copilotSeenSeq_) {
+			readRules(copilotRulesNew_);
+			/* The profile and the phase are part of the group: read with the rules, applied with them. */
+			const int profileNew = copilotProfile_.load(std::memory_order_relaxed);
+			const int phaseNew = copilotPhase_.load(std::memory_order_relaxed);
+			/* The data loads above must not move after the check below (matters off x86). */
+			std::atomic_thread_fence(std::memory_order_acquire);
+			if (copilotSeq_.load(std::memory_order_relaxed) == seq) {
+				/* Keep each track's fader (read fresh below); a new set replaces the old. */
+				copilotRules_.swap(copilotRulesNew_);
+				copilotSeenSeq_ = seq;
+				copilotCore_.profile = profileNew == 1 ? CopilotProfile::Assist : CopilotProfile::Engineer;
+				copilotCore_.phase = phaseNew == 1 ? CopilotPhase::Between : CopilotPhase::Song;
+			}
+		}
+		if (copilotRules_.size() != g.tracks.size())
+			copilotRules_.resize(g.tracks.size());
+		copilotStates_.clear();
+		for (size_t ti = 0; ti < g.tracks.size(); ++ti) {
+			StripState &st = *g.tracks[ti].state;
+			copilotRules_[ti].faderDb = st.volumeDb.load(std::memory_order_relaxed);
+			copilotRules_[ti].dcaDb = st.dcaDb.load(std::memory_order_relaxed);
+			copilotRules_[ti].touchGen = st.controlGen[static_cast<size_t>(Control::Volume)].load(std::memory_order_relaxed);
+			copilotStates_.push_back(&st.copilot);
+		}
+		/* Frozen (an Autopilot listen): the gains stay where they are. */
+		if (!copilotFrozen_.load(std::memory_order_relaxed))
+			copilotCore_.step(copilotRules_, copilotStates_);
+		for (auto &t : g.tracks) {
+			StripState &st = *t.state;
+			st.autoDb.store(static_cast<float>(st.copilot.gainDb), std::memory_order_relaxed);
+			st.copilotPlaying.store(st.copilot.playing, std::memory_order_relaxed);
+			st.copilotLevel.store(static_cast<float>(st.copilot.slowDb), std::memory_order_relaxed);
+			st.copilotTarget.store(static_cast<float>(st.copilot.targetDb), std::memory_order_relaxed);
+			st.copilotFadeLeft.store(static_cast<float>(st.copilot.fadeLeftS), std::memory_order_relaxed);
+			st.copilotFading.store(st.copilot.fading, std::memory_order_relaxed);
+			st.copilotRangeHit.store(st.copilot.rangeHit, std::memory_order_relaxed);
+			st.copilotSurge.store(st.copilot.surge, std::memory_order_relaxed);
+			st.copilotAloneNow.store(st.copilot.alone, std::memory_order_relaxed);
+			st.copilotWarm.store(st.copilot.warm, std::memory_order_relaxed);
+			st.copilotPeakAvg.store(static_cast<float>(st.copilot.peakAvgDb), std::memory_order_relaxed);
+			st.copilotTooLoud.store(st.copilot.tooLoud, std::memory_order_relaxed);
+			st.copilotLoudIntended.store(st.copilot.loudIntended, std::memory_order_relaxed);
+			const bool refShown = copilotCore_.profile == CopilotProfile::Assist && st.copilot.holdRefSet && st.copilot.warm;
+			st.copilotRefDb.store(static_cast<float>(st.copilot.holdRef), std::memory_order_relaxed);
+			st.copilotRefValid.store(refShown, std::memory_order_relaxed);
+		}
+	} else {
+		for (auto &t : g.tracks) {
+			StripState &st = *t.state;
+			if (st.copilot.gainDb != 0.0) {
+				/* The gain folds into the fader's target as well as its value,
+				   so a glide in flight keeps going where it was going. */
+				const float old = st.volumeDb.load();
+				const float now = std::clamp(old + static_cast<float>(st.copilot.gainDb), -100.0f, 6.0f);
+				st.volSlot.cur = st.volSlot.last = now;
+				st.volumeDb.store(now);
+				st.volumeTarget.store(std::clamp(st.volumeTarget.load() + (now - old), -100.0f, 6.0f));
+				st.copilot.gainDb = 0.0;
+				st.autoDb.store(0.0f, std::memory_order_relaxed);
+			}
+		}
+	}
+
+	copilotWasOn_ = copilot;
+
 	/* Faders, pan, sends, routing. */
 	for (size_t ti = 0; ti < g.tracks.size(); ++ti) {
 		StripState &st = *g.tracks[ti].state;
-		/* Latency past the ring's length is lined up as far as it reaches. */
-		const int lineUp = maxLatency - std::min(latency[ti], maxLatency);
-		for (int ch = 0; ch < 2; ++ch) {
-			float *x = st.buf[ch];
-			std::vector<float> &ring = st.pdc[ch];
-			size_t p = st.pdcPos;
-			for (size_t i = 0; i < N; ++i) {
-				ring[p] = x[i];
-				x[i] = ring[(p + kPdcSize - static_cast<size_t>(lineUp)) % kPdcSize];
-				p = (p + 1) % kPdcSize;
-			}
-		}
-		st.pdcPos = (st.pdcPos + N) % kPdcSize;
+		/* Lined up to the budget (the rack's latency was set after it ran). */
+		st.lineUp.process(st.buf[0], st.buf[1], N);
 
-		const bool direct = !st.mute.load() && (trackSolo ? st.solo.load() : !returnSolo);
-		const bool feeds = !st.mute.load() && (!trackSolo || st.solo.load());
+		const bool muted = st.mute.load() || st.dcaMute.load();
+		const bool direct = !muted && (trackSolo ? st.solo.load() : !returnSolo);
+		const bool feeds = !muted && (!trackSolo || st.solo.load());
 		double tl, tr;
 		panGains(st.pan.load(), tl, tr);
-		const double vol = fromDb(st.volumeDb.load());
+		/* The track's fader plus its DCAs (theirs on top, never moving it) plus
+		   the Copilot's automatic gain (the fader stays the operator's). */
+		const double vol = fromDb(st.volumeDb.load() + st.dcaDb.load() +
+					  (copilot ? static_cast<float>(st.copilot.gainDb) : 0.0f));
 		const double gl = direct ? vol * tl : 0.0, gr = direct ? vol * tr : 0.0;
 		const double fl = feeds ? vol * tl : 0.0, fr = feeds ? vol * tr : 0.0;
 		const int o = nOut ? std::clamp(st.out.load(), 0, static_cast<int>(nOut) - 1) : 0;
@@ -1791,6 +2734,17 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 		StripState &st = *g.returns[r].state;
 		std::memcpy(st.buf, sendBuf_[r], sizeof(st.buf));
 		runRack(st, g.returns[r].rack, st.buf[0], st.buf[1]);
+		/* A return is NOT lined up to the budget: the sends were taken after the
+		   track's own line-up, so the budget is already in the wet signal and
+		   delaying the return again would put the wet path a second budget
+		   behind the dry one. The rack's own latency is only reported (a
+		   return with latency is over budget while live, see overBudget). */
+		{
+			int lat = 0;
+			for (auto &d : g.returns[r].rack)
+				lat += d->effectiveLatency();
+			st.overBudget.store(lat > 0, std::memory_order_relaxed); /* ("has latency"; overBudget() adds the live test) */
+		}
 		const bool audible = !st.mute.load() && (!returnSolo || st.solo.load());
 		double tl, tr;
 		panGains(st.pan.load(), tl, tr);
@@ -1822,8 +2776,32 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 		StripState &st = *out.state;
 		float *l = outBuf_[oi][0], *r = outBuf_[oi][1];
 		runRack(st, out.rack, l, r);
+		lineUpRack(st, out.rack);
+		st.lineUp.process(l, r, N);
+		/* The out's trim, ramped across the block per sample so a glide is smooth. */
+		{
+			const double g1 = fromDb(st.volumeDb.load());
+			const double g0 = st.outTrimGain;
+			if (g0 != 1.0 || g1 != 1.0)
+				for (size_t i = 0; i < N; ++i) {
+					const double gi = ramp(g0, g1, i);
+					l[i] = static_cast<float>(l[i] * gi);
+					r[i] = static_cast<float>(r[i] * gi);
+				}
+			st.outTrimGain = g1;
+		}
 		/* Nothing that isn't a number reaches OBS (or the stream). */
 		sanitize(l, r, N);
+		/* The Analyzer hears each out after its rack (the stream's loudness). */
+		if (analysis::tapping.load(std::memory_order_relaxed)) {
+			const uint64_t w = st.tapWritten.load(std::memory_order_relaxed);
+			for (size_t i = 0; i < N; ++i) {
+				const uint64_t at = (w + i) % StripState::kTapSize;
+				st.tap[0][at].store(l[i], std::memory_order_relaxed);
+				st.tap[1][at].store(r[i], std::memory_order_relaxed);
+			}
+			st.tapWritten.store(w + N, std::memory_order_release);
+		}
 		float peak[2] = {0, 0};
 		for (size_t i = 0; i < N; ++i) {
 			peak[0] = std::max(peak[0], std::abs(l[i]));

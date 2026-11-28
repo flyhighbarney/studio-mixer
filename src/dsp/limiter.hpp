@@ -2,7 +2,7 @@
 Studio Mixer: a lookahead brickwall limiter with Standard, Soft Clip and
 True Peak ceilings (true peak per ITU-R BS.1770 Annex 2, 4x oversampling),
 Link, auto release and Maximize. Design notes:
-audio-lab/devices/limiter/README.md.
+the clean-room design notes (published DSP only).
 Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 */
 

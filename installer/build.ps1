@@ -42,6 +42,22 @@ Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 cmake --install (Join-Path $root 'build_x64') --config Release --prefix $stage | Out-Null
 if ($LASTEXITCODE) { throw "$module install failed" }
 
+# Auto Mix's own Python (3.12 embeddable + numpy + scipy) beside the tools, so Autopilot and Copilot work on a PC
+# with no Python. The official files are fetched once into installerendor (git-ignored) and checked against the
+# hashes pinned in stage-python.py.
+$vendor = Join-Path $here 'vendor'
+$embed = Join-Path $vendor 'python-3.12.10-embed-amd64.zip'
+if (-not (Test-Path $embed)) {
+	New-Item -ItemType Directory -Force $vendor | Out-Null
+	Invoke-WebRequest 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' -OutFile $embed -UseBasicParsing
+}
+if (-not (Get-ChildItem (Join-Path $vendor 'wheels') -Filter *.whl -ErrorAction SilentlyContinue)) {
+	py -3.12 -m pip download numpy==2.5.5 scipy==1.18.1 --only-binary=:all: --platform win_amd64 --python-version 3.12 --implementation cp -d (Join-Path $vendor 'wheels') -q
+	if ($LASTEXITCODE) { throw 'downloading numpy and scipy failed' }
+}
+py -3 (Join-Path $here 'stage-python.py') $vendor (Join-Path $stage "$module\data\python")
+if ($LASTEXITCODE) { throw 'staging Python failed' }
+
 # Keep the symbols of every shipped build: crash dumps only resolve against them.
 $symbols = Join-Path $work "symbols\$version"
 New-Item -ItemType Directory -Force $symbols | Out-Null

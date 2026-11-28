@@ -278,6 +278,8 @@ function Set-Desk($desk) { Vendor 'SetDesk' @{ desk = $desk } }
 function Plain($desk) {
 	$copy = $desk | ConvertTo-Json -Depth 40 | ConvertFrom-Json
 	foreach ($k in 'tracks', 'returns', 'outs') { foreach ($s in @($copy.$k)) { if ($s) { $s.id = '' } } }
+	# A counter of structure changes (1.3): it moves on every load, it isn't part of the desk.
+	if ($copy.PSObject.Properties['structureRevision']) { $copy.structureRevision = 0 }
 	$copy | ConvertTo-Json -Depth 40 -Compress
 }
 function Write-Preset([string]$kind, [string]$file, [string]$text) {
@@ -620,6 +622,120 @@ Check 'B7' 'a desk with 9 returns and 9 outs keeps 4 of each' {
 	$d = (Vendor 'GetDesk').desk
 	$n = @((Obs 'GetInputList' @{ inputKind = 'studio_mixer_out' }).inputs).Count
 	if (@($d.returns).Count -ne 4 -or @($d.outs).Count -ne 4 -or $n -ne 4) { return "returns $(@($d.returns).Count), outs $(@($d.outs).Count), in OBS $n" }
+	$true
+}
+
+# ---- X: the Analyzer, roles and Auto EQ (tools/automix)
+function With-Role($strip, [string]$role) { $strip.role = $role; $strip }
+Check 'X1' 'Analyzer: the test tone reads 1 kHz, -18.0 LUFS, -18 dB peak' {
+	$null = Set-Desk (Desk @((With-Role (Strip 'Tone' @() $tone) 'lead-vocal')))
+	$null = Vendor 'GetAnalysis' @{ reset = $true }
+	Start-Sleep -Seconds 4
+	$a = Vendor 'GetAnalysis'
+	$t = @($a.tracks)[0]
+	# As doubles: Windows PowerShell reads JSON fractions as Decimal.
+	$spec = @($t.spectrum | ForEach-Object { [double]$_.db })
+	$top = 0
+	for ($i = 1; $i -lt $spec.Count; $i++) { if ($spec[$i] -gt $spec[$top]) { $top = $i } }
+	$hz = @($a.bands)[$top].hz
+	if ([Math]::Abs($hz - 1000) -gt 1) { return "loudest band $hz Hz" }
+	if (-not (Near $t.short_lufs -18.0 0.3)) { return "short-term $($t.short_lufs) LUFS" }
+	if (-not (Near $t.peak_db -18.0 0.2)) { return "peak $($t.peak_db) dB" }
+	if (-not $t.active) { return 'not active' }
+	$true
+}
+Check 'X2' 'Analyzer: the long average counts only while a track plays' {
+	$null = Set-Desk (Desk @((Strip 'Tone' @() $tone), (Strip 'Empty' @() $null)))
+	$null = Vendor 'GetAnalysis' @{ reset = $true }
+	Start-Sleep -Seconds 3
+	$a = @((Vendor 'GetAnalysis').tracks)
+	if ($a[0].long_seconds -lt 2) { return "tone: $($a[0].long_seconds) s" }
+	if ($a[1].long_seconds -ne 0 -or $a[1].active) { return "empty: $($a[1].long_seconds) s, active $($a[1].active)" }
+	$true
+}
+Check 'X3' 'a role set through SetStrip is saved with the desk' {
+	$r = Vendor 'SetStrip' @{ strip = @{ kind = 'track'; index = 0 }; role = 'speech' }
+	if (-not $r.ok) { return $r.error }
+	$role = @((Vendor 'GetDesk').desk.tracks)[0].role
+	if ($role -ne 'speech') { return "role '$role'" }
+	$true
+}
+Check 'X4' 'AddDevice puts an EQ Eight at the start of the rack; plug-ins are refused' {
+	$null = Set-Desk (Desk @((Strip 'Tone' @((& $comp2)) $tone)))
+	$r = Vendor 'AddDevice' @{ strip = @{ kind = 'track'; index = 0 }; type = 'eq8'; position = 0 }
+	if (-not $r.ok -or $r.device -ne 0) { return "AddDevice: $($r.error) $($r.device)" }
+	$types = @((Vendor 'GetDesk').desk.tracks[0].devices | ForEach-Object { $_.type }) -join ','
+	if ($types -ne 'eq8,compressor') { return "rack $types" }
+	if ((Vendor 'AddDevice' @{ strip = @{ kind = 'track'; index = 0 }; type = 'vst3' }).ok) { return 'vst3 added' }
+	$true
+}
+$python = (Get-Command python -ErrorAction SilentlyContinue).Source
+if ($python) {
+	Check 'X5' 'automix.py --apply sets the EQ from the rules (the low floor, a cut at the tone)' {
+		$null = Set-Desk (Desk @((With-Role (Strip 'Lead' @() $tone) 'lead-vocal')))
+		$script = Join-Path $repo 'tools\automix\automix.py'
+		$log = & $python $script --port $Port --learn 10 --apply 2>&1
+		if ($LASTEXITCODE) { return "exit $LASTEXITCODE $($log -join ' ')" }
+		$dev = @((Vendor 'GetDesk').desk.tracks[0].devices)[0]
+		if ($dev.type -ne 'eq8') { return "first device $($dev.type)" }
+		$p = $dev.params
+		# Nothing under 100 Hz on a voice (rule: a 48 dB/octave low cut at 100 Hz; a gentler cut found by the fit may sit above).
+		$low = ($p.a1_type -eq 0 -and $p.a1_freq -ge 95 -and $p.a1_freq -le 200) -or ($p.a1_type -eq 1 -and $p.a1_freq -ge 100 -and $p.a1_freq -le 200)
+		if ($p.a1_on -ne 1 -or -not $low) { return "band 1: on $($p.a1_on) type $($p.a1_type) $($p.a1_freq) Hz" }
+		$cut = 1..8 | Where-Object { $p."a$($_)_on" -eq 1 -and $p."a$($_)_freq" -ge 850 -and $p."a$($_)_freq" -le 1200 -and $p."a$($_)_gain" -lt 0 }
+		if (-not $cut) { return 'no cut at the 1 kHz tone' }
+		# Measured after the EQ: the cut at 1 kHz lowers the tone.
+		$after = (Peak (Master-Name)).max
+		if ($after -gt -18.5) { return "the Master still at $after dB" }
+		$true
+	}
+} else { Report 'X5' 'automix.py --apply' 'SKIP' 'python not found' }
+if ($python) {
+	$pilot = Join-Path $repo 'tools\automix\copilot.py'
+	$threeTones = { Desk @((With-Role (Strip 'Lead' @() $tone) 'lead-vocal'), (With-Role (Strip 'BGV' @() $tone) 'bgv'), (With-Role (Strip 'Keys' @() $tone) 'piano')) }
+	Check 'X6' 'co-pilot: the faders stay where the operator left them (its moves are its own gains), the Master gets a -3 dB limiter' {
+		$null = Set-Desk (& $threeTones)
+		$log = & $python $pilot --port $Port --apply --cycles 30 --interval 0.5 2>&1
+		if ($LASTEXITCODE) { return "exit $LASTEXITCODE $($log -join ' ')" }
+		$d = (Vendor 'GetDesk').desk
+		$v = @($d.tracks | ForEach-Object { [double]$_.volume })
+		# Since 1.3 the Auto Mix never moves a fader: what it changes is its own gain on top (shown under the fader).
+		for ($i = 0; $i -lt 3; $i++) { if ([Math]::Abs($v[$i]) -gt 0.01) { return "fader $i moved to $($v[$i])" } }
+		$last = @($d.outs[0].devices)[-1]
+		if ($last.type -ne 'limiter' -or -not (Near ([double]$last.params.ceiling) -3 0.01)) { return "Master's last device $($last.type), ceiling $($last.params.ceiling)" }
+		$true
+	}
+	Check 'X7' 'co-pilot: a fader pulled down by hand becomes its limit (Auto stays under it)' {
+		$null = Set-Desk (& $threeTones)
+		$p = Start-Process $python -ArgumentList "`"$pilot`"", '--port', $Port, '--apply', '--cycles', '50', '--interval', '0.5' -PassThru -WindowStyle Hidden
+		Start-Sleep -Seconds 12
+		$null = Vendor 'SetStrip' @{ strip = @{ kind = 'track'; index = 1 }; volume = -14 }
+		$p.WaitForExit(60000) | Out-Null
+		$v = [double]@((Vendor 'GetDesk').desk.tracks)[1].volume
+		if ($v -gt -13.8) { return "BGV at $v after the hand set -14" }
+		$true
+	}
+} else { Report 'X6' 'co-pilot' 'SKIP' 'python not found'; Report 'X7' 'co-pilot limit' 'SKIP' 'python not found' }
+Check 'X8' 'DCAs: made by role; BGV -6 and Vocals -3 add up on the BGV (-9); mute silences; the fader stays; saved' {
+	$null = Set-Desk (Desk @((With-Role (Strip 'BGV' @() $tone) 'bgv')))
+	$base = (Peak (Master-Name)).max
+	$r = Vendor 'GetDesk'
+	$bgv = @($r.dcas | Where-Object { $_.id -eq 'bgv' })[0]
+	if (-not $bgv -or @($bgv.members).Count -ne 1 -or @($bgv.members)[0].name -ne 'BGV') { return 'no BGV DCA with the BGV track' }
+	if (-not (Vendor 'SetDca' @{ id = 'bgv'; db = -6 }).ok) { return 'SetDca refused' }
+	$null = Vendor 'SetDca' @{ id = 'vocals'; db = -3 }
+	$down = (Peak (Master-Name)).max
+	if (-not (Near ($down - $base) -9 0.3)) { return "the BGV moved $($down - $base) dB, not -9" }
+	$d = (Vendor 'GetDesk').desk
+	if ([double]$d.tracks[0].volume -ne 0) { return "the track's fader moved to $($d.tracks[0].volume)" }
+	$saved = @($d.dcas | Where-Object { $_.id -eq 'bgv' })[0]
+	if (-not $saved -or [double]$saved.db -ne -6) { return 'the BGV DCA is not saved with the desk' }
+	$null = Vendor 'SetDca' @{ id = 'bgv'; mute = $true }
+	$muted = (Peak (Master-Name)).max
+	if ($muted -gt -80) { return "muted DCA still at $muted dB" }
+	if ((Vendor 'SetDca' @{ id = 'nope'; db = 0 }).ok) { return 'an unknown DCA was accepted' }
+	$null = Vendor 'SetDca' @{ id = 'bgv'; db = 0; mute = $false }
+	$null = Vendor 'SetDca' @{ id = 'vocals'; db = 0 }
 	$true
 }
 

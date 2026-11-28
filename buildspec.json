@@ -38,8 +38,8 @@
     },
     "name": "studio-mixer",
     "displayName": "Studio Mixer",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "author": "flyhighbarney",
-    "website": "https://github.com/flyhighbarney/church-studio-mixing-console",
+    "website": "https://github.com/flyhighbarney/studio-mixer",
     "email": "none@example.invalid"
 }

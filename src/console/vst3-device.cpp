@@ -319,6 +319,10 @@ struct Vst3Device::Host {
 	ChangeQueue<2048> toController; /* meters: audio → UI */
 	std::atomic<int32> restart{0};
 	std::atomic<bool> dirty{false};
+	/* The person edited a parameter in the plug-in's own window (performEdit):
+	   the UI pump tells the console, which bumps the effect's generation so an
+	   automatic run knows a hand has been at it. */
+	std::atomic<bool> edited{false};
 
 	/* Audio thread: the dry signal, delayed by the latency (Dry/Wet, and
 	   whenever the plug-in can't run this block). */
@@ -334,6 +338,7 @@ tresult PLUGIN_API Handler::performEdit(ParamID id, ParamValue value)
 		return kResultFalse;
 	host->toProcessor.push({id, value});
 	host->dirty.store(true);
+	host->edited.store(true);
 	return kResultOk;
 }
 
@@ -780,6 +785,8 @@ void Vst3Device::pump()
 				lat);
 		}
 	}
+	if (h.edited.exchange(false))
+		Console::instance()->deviceEdited(this);
 	if (h.dirty.exchange(false))
 		Console::instance()->touched();
 }
