@@ -1,0 +1,18 @@
+name: Feature request
+description: An idea that would make Studio Mixer better for small churches.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would it solve?
+      description: What happens on a Sunday (or any day) that this would make easier?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+  - type: markdown
+    attributes:
+      value: "Studio Mixer is kept simple on purpose, and one volunteer maintains it, so not every idea can be built. Ideas for one church's own setup are out of scope."

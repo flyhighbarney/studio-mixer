@@ -136,10 +136,10 @@ cmake --build --preset windows-x64 --config Release
 
 ## Licence
 
-- The plugin's own code is GPL-2.0-or-later (`LICENSE`). Built with the ASIO SDK, which it uses under its GPLv3 option, the plugin as a whole is **GPLv3** (`LICENSE-GPL-3.0.txt`).
+- **Studio Mixer's own code is GPL-2.0-or-later (`LICENSE`); built with the ASIO SDK, the plugin you install is GPLv3 (`LICENSE-GPL-3.0.txt`).** GitHub shows GPL-2.0 because it reads only `LICENSE`.
 - The setup includes Python 3.12 (PSF License), numpy and scipy (BSD 3-Clause); each keeps its licence files inside `data/python`.
 - The VST 3 SDK is MIT. The Onest font is under the SIL Open Font Licence (`data/fonts/Onest-OFL.txt`).
 - The effects are original designs from published DSP; no code from any commercial plug-in.
-- The promo film's illustrations are from Icons8 (Ouch!).
+- The promo film's illustrations are [Ouch! illustrations by Icons8](https://icons8.com/illustrations).
 - ASIO is a trademark and software of Steinberg Media Technologies GmbH. VST is a registered trademark of Steinberg Media Technologies GmbH.
 - Not affiliated with or endorsed by the OBS Project. OBS and OBS Studio are trademarks of Lain Bailey.
