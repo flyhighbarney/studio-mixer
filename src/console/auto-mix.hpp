@@ -41,6 +41,7 @@ Copyright (C) 2026 Glad Tidings Media. GPL-2.0-or-later, see LICENSE.
 
 #include "label-logic.hpp"
 
+#include <QElapsedTimer>
 #include <QDateTime>
 #include <QList>
 #include <QPointer>
@@ -239,6 +240,7 @@ private:
 	/* The singer "Remember for …" is offered for (kept after the message closes, for the ⋯ menu). */
 	QString rememberFor_;
 	bool copilotStopping_ = false;
+	QElapsedTimer runnerClock_; /* since the runner last started */
 	int copilotTries_ = 0;
 	QTimer copilotRetry_;
 	QTimer closeTimer_;

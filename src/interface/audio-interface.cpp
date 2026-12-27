@@ -52,8 +52,24 @@ Interface *Interface::instance()
 Interface::Interface()
 {
 	connect(asio::Host::instance(), &asio::Host::stateChanged, this, [this]() {
-		if (driver_ == Driver::Asio)
-			emit changed();
+		if (driver_ != Driver::Asio)
+			return;
+		asio::Host *host = asio::Host::instance();
+		if (host->isOpen()) {
+			error_.clear();
+			if (waiting_) {
+				waiting_ = false;
+				const size_t pairs = static_cast<size_t>((inputCount() + 1) / 2);
+				if (stereo_.size() < pairs)
+					stereo_.resize(pairs, false);
+				save();
+				obs_log(LOG_INFO, "audio interface: %s connected (%d inputs)", name_.toUtf8().constData(), inputCount());
+			}
+		} else if (host->retrying()) {
+			waiting_ = true;
+			error_ = text("Asio.Waiting").arg(name_, host->lastError());
+		}
+		emit changed();
 	});
 	/* While the picked device isn't connected: look again every 2 s (the
 	   device list is cached and only read again after Windows says a device
@@ -127,6 +143,8 @@ QString Interface::inputName(int channel) const
 bool Interface::select(Driver driver, const QString &device, QString *error)
 {
 	asio::Host *host = asio::Host::instance();
+	/* The one it is already set to, or the saved one at start: kept while it's away. */
+	const bool keep = restoring_ || (driver_ == Driver::Asio && device == device_);
 	error_.clear();
 	waiting_ = false;
 	if (driver == Driver::Shared) {
@@ -159,7 +177,16 @@ bool Interface::select(Driver driver, const QString &device, QString *error)
 		name_ = device;
 		if (!host->open(device, &why)) {
 			error_ = why;
-			driver_ = Driver::None;
+			if (keep) {
+				/* The console is off (or a DAW has it): the choice and the tracks' inputs stay, and
+				   the sound starts by itself once the driver opens. */
+				host->keepTrying(device);
+				waiting_ = true;
+				error_ = text("Asio.Waiting").arg(name_, why);
+			} else {
+				host->close();
+				driver_ = Driver::None;
+			}
 		}
 	} else {
 		host->close();
@@ -207,8 +234,11 @@ void Interface::openSaved()
 	const char *device = config_get_string(config(), kSection, "Device");
 	if (driver) {
 		const Driver d = driverFrom(driver);
-		if (d != Driver::None && device && *device)
+		if (d != Driver::None && device && *device) {
+			restoring_ = true;
 			select(d, QString::fromUtf8(device));
+			restoring_ = false;
+		}
 		return;
 	}
 	/* First start: the interface plugged in, shared, a track for each input.

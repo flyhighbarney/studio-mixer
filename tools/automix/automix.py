@@ -220,10 +220,32 @@ def voice_of(plan: Plan) -> str | None:
     return next((n.split(": ", 1)[1] for n in plan.notes if n.startswith("voice: ")), None)
 
 
+# An open mic far under the singer's loud part may only hear the room (the pastor's or a backing singer's while the band
+# rehearses): a Gain made from that would blast when it is used. It gets at most ROOM_GAIN_DB; the balance and the live
+# engine do the rest.
+ROOM_UNDER_LEAD_DB, ROOM_GAIN_DB = 8.0, 8.0
+ROOM_ROLES = ("lead-vocal", "bgv", "choir", "vocal", "speech")
+
+
+def room_mics(desk: dict, analysis: dict) -> set[str]:
+    """The ids of the open voice mics that may only have heard the room in the listen (never the main lead). Pure."""
+    import livechain
+    history = analysis.get("momentary_history") or {}
+    heard = {s.get("id"): livechain.loud_loudness(history.get(s.get("id")), 1.5) for s in desk.get("tracks", [])}
+    sung = max((heard[s.get("id")] for s in desk.get("tracks", []) if s.get("role") == "lead-vocal" and not s.get("second_lead")
+                and heard[s.get("id")] is not None), default=None)
+    if sung is None:
+        return set()
+    return {s.get("id") for s in desk.get("tracks", []) if s.get("role") in ROOM_ROLES
+            and (s["role"] != "lead-vocal" or s.get("second_lead"))
+            and (heard[s.get("id")] is None or heard[s.get("id")] < sung - ROOM_UNDER_LEAD_DB)}
+
+
 def plan_chains(desk: dict, analysis: dict, plans: list[Plan], targets: dict) -> list[tuple[Plan, list]]:
     """Each track's whole rack (livechain.full_chain), from its role, voice,
     learned target, measured peak and its planned EQ bands."""
     import livechain
+    from mixprofile import GAIN_STAGE
     # A peak counts only after the track has played a while: in an intro a part is quiet or silent, and a
     # Gain or a threshold set from that is wrong (2026-11-26: +24 dB Gains from the intro).
     peaks = {t.get("id"): (t.get("peak_db", -120.0) if t.get("long_seconds", 0.0) >= 15.0 else -120.0)
@@ -236,6 +258,7 @@ def plan_chains(desk: dict, analysis: dict, plans: list[Plan], targets: dict) ->
             spectra[t.get("id")] = (centres, lv)
     out = []
     memory = loud_memory()
+    room = room_mics(desk, analysis)
     for p in plans:
         if p.kind != "track" or p.skipped or not p.role:
             continue
@@ -252,10 +275,12 @@ def plan_chains(desk: dict, analysis: dict, plans: list[Plan], targets: dict) ->
             print(f"  {p.name}: gain from its loudest part this service ({was['lufs']:.0f} LUFS at {was['at']}); "
                   f"this listen heard {heard} (a quieter part)")
             lufs = was["lufs"]
-        elif lufs is not None:
+        elif lufs is not None and tid not in room:
             memory[key] = {"lufs": round(lufs, 1), "at": time.strftime("%H:%M"), "t": time.time()}
         if lufs is None:
             lufs = livechain.long_loudness(spectra.get(tid)) if long_s >= 15.0 else None
+        if tid in room and not was and lufs is not None:
+            lufs = max(lufs, GAIN_STAGE["target_lufs"] - ROOM_GAIN_DB)
         # What decides the needed effects: the long spectrum's tilt and harmonics, the loudness spread.
         stats = livechain.track_stats(spectra.get(tid), history)
         chain = livechain.full_chain(p.role, voice_of(p), targets, peaks.get(tid, -120.0), p.moves, p.output_db,

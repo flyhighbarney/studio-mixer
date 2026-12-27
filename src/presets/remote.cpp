@@ -1032,6 +1032,7 @@ void setCopilot(obs_data_t *req, obs_data_t *out)
 			s->state->copilotPlace.store(static_cast<float>(obs_data_get_double(x, "place")));
 			s->state->copilotLead.store(obs_data_get_bool(x, "lead"));
 			s->state->copilotVocal.store(obs_data_get_bool(x, "vocal"));
+			s->state->copilotSpeech.store(s->role == QLatin1String("speech"));
 		}
 		obs_data_release(x);
 	}

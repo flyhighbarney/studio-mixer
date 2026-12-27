@@ -91,6 +91,29 @@ class LiveGainStaging(unittest.TestCase):
         g = lc.gain_slot("lead-vocal", -6.0, loud)
         self.assertLess(abs(g[1]["gain"]) if g else 0.0, 1.5)  # the loud part is already near the zero level
 
+    def test_an_open_mic_that_hears_the_band_gets_little_gain(self):
+        """The band rehearses with the pastor's (or an unused backing) mic open: +24 dB from the bleed would blast later."""
+        import os
+        import tempfile
+        from unittest import mock
+        import automix
+        from engine import Plan
+
+        def gain_for(level, lead=-24.0, role="speech", lead_reads=120, second=False):
+            desk = {"tracks": [{"id": "v1", "name": "LEAD", "role": "lead-vocal"}, {"id": "p", "name": "X", "role": role, "second_lead": second}]}
+            plans = [Plan("track", 0, "LEAD", "lead-vocal"), Plan("track", 1, "X", role)]
+            an = {"tracks": [{"id": i, "long_seconds": 30.0, "peak_db": -24.0} for i in ("v1", "p")],
+                  "momentary_history": {"v1": [lead] * lead_reads + [-60.0] * (120 - lead_reads), "p": [level] * 120}}
+            got = automix.plan_chains(desk, an, plans, {})
+            return next((p["gain"] for s, _, p, _ in got[1][1] if s == "gain"), 0.0)
+
+        for role, second in (("speech", False), ("bgv", False), ("lead-vocal", True)):
+            with self.subTest(role), tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"LOCALAPPDATA": tmp}):
+                self.assertLessEqual(gain_for(-45.0, role=role, second=second), 8.0)
+                self.assertLessEqual(gain_for(-45.0, role=role, second=second, lead_reads=12), 8.0)   # the lead sang 3 s only
+                self.assertAlmostEqual(gain_for(-30.0, role=role, second=second), 10.0, delta=0.1)    # used: its own level
+                self.assertAlmostEqual(gain_for(-45.0, role=role, second=second), 10.0, delta=0.1)    # ... and kept later
+
     def test_a_quieter_rerun_keeps_the_loud_part_gain(self):
         # 2026-11-27: a rerun that heard only the Easter loop's quiet part gave the vocals +6 to +8 dB.
         import os

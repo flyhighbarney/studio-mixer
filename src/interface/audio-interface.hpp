@@ -108,6 +108,7 @@ private:
 
 	Driver driver_ = Driver::None;
 	QString device_, name_, error_;
+	bool restoring_ = false; /* openSaved is opening the saved choice */
 	int sharedInputs_ = 0;
 	bool waiting_ = false;
 	QTimer *waitTimer_ = nullptr; /* looks for the device while waiting */

@@ -1424,7 +1424,9 @@ QProcess *AutoMixBar::start(const QStringList &args, const QString &what, const 
 			if (background) {
 				/* Only the current runner's end counts: a stopped old one must not switch the new one off. */
 				if (copilotRun_.data() == p)
-					copilotEnded(code, stoppedByUs ? QProcess::CrashExit : status);
+					/* CrashExit there means "stopped by us"; a real crash is an error to come back from. */
+					copilotEnded(status == QProcess::CrashExit ? 1 : code,
+						     stoppedByUs ? QProcess::CrashExit : QProcess::NormalExit);
 			} else {
 				if (stoppedByUs || status == QProcess::CrashExit)
 					say(kind, text("Auto.Stopped").arg(what), "done");
@@ -1438,6 +1440,8 @@ QProcess *AutoMixBar::start(const QStringList &args, const QString &what, const 
 			refresh();
 		});
 	const QString program = cmd.takeFirst();
+	/* The bundled Python runs isolated and ignores PYTHON* variables: UTF-8, unbuffered and no byte-code as options too. */
+	cmd << QStringLiteral("-X") << QStringLiteral("utf8") << QStringLiteral("-u") << QStringLiteral("-B");
 	cmd << args << QStringLiteral("--port") << QString::number(port);
 	if (takesStyle)
 		cmd << QStringLiteral("--style") << style();
@@ -1536,7 +1540,11 @@ void AutoMixBar::startAutopilot(const QString &mode)
 		connect(p, &QProcess::finished, this,
 			[this, p](int code, QProcess::ExitStatus status) { afterDeskRun(p, code, status, true); });
 	} else {
-		startCopilot(); /* nothing ran (no tools, no Python): the desk is as it was */
+		/* Nothing ran (no websocket, tools or Python): the desk is as it was, and so is the switch, so the
+		   next press on Autopilot sets the desk up. */
+		if (modeIndex(modeBeforeStart_) >= 0)
+			saveMode(modeBeforeStart_);
+		startCopilot();
 	}
 	refresh();
 }
@@ -2046,6 +2054,7 @@ void AutoMixBar::startCopilot()
 	if (!places.isEmpty() && QFileInfo::exists(places))
 		cargs << QStringLiteral("--places") << places; /* the mix Autopilot Build made */
 	copilotRun_ = start(cargs, text(kModes[std::max(0, modeIndex(mode_))].key), QStringLiteral("copilot"));
+	runnerClock_.start();
 	if (!copilotRun_ && ++copilotTries_ < 5) {
 		/* Not startable (no Python, no websocket): the pill says what to do; try again in a while. */
 		copilotRetry_.start(10000);
@@ -2060,7 +2069,10 @@ void AutoMixBar::copilotEnded(int code, QProcess::ExitStatus status)
 		/* Stopped by us (off, a style change, the desk stopping). */
 		return;
 	}
-	/* It ended by itself: obs-websocket may not have been up yet. Try again a few times. */
+	/* It ended by itself: obs-websocket may not have been up yet. Try again a few times (counted afresh once a
+	   runner has worked for a minute: a long service never uses them up). */
+	if (runnerClock_.isValid() && runnerClock_.elapsed() > 60000)
+		copilotTries_ = 0;
 	chip_ = Msg{};
 	if (code != 0 && ++copilotTries_ < 5) {
 		say("copilot", text("Auto.CopilotRetry").arg(10), "needs-you");

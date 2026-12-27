@@ -137,7 +137,8 @@ std::shared_ptr<const Clip> load(const QString &path, QString *why)
 		at += 8 + static_cast<qsizetype>(len) + (len & 1);
 	}
 	const bool okFormat = (tag == 1 && (bits == 16 || bits == 24 || bits == 32)) || (tag == 3 && (bits == 32 || bits == 64));
-	if (!pcm || channels < 1 || !fileRate || !okFormat)
+	const bool okRate = fileRate >= 8000 && fileRate <= 384000; /* a damaged header must not ask for endless memory */
+	if (!pcm || channels < 1 || !okRate || !okFormat)
 		return say(QStringLiteral("unsupported WAV (format %1, %2-bit, %3 channels)").arg(tag).arg(bits).arg(channels));
 
 	const int width = bits / 8;

@@ -295,6 +295,83 @@ class Balance(unittest.TestCase):
         self.assertAlmostEqual(want["SNARE"], -6.0 + startup.HELD_RAISE_MOST_DB, delta=0.05)
         self.assertTrue(any("never pushed far up" in n for n in notes))
 
+    def test_an_idle_mic_does_not_pull_the_band_down(self):
+        """2026-12-27 rehearsal: the pastor's open mic, nobody speaking, wanted +38 dB: every fader came down 32 dB and
+        the stream sat at -34 LUFS."""
+        tr = self.tracks() + [{"name": "PASTOR", "role": "speech", "volume": -3.0}]
+        band = {"WL 2": -20.0, "WL 1": -20.0, "BGV": -20.0, "KICK": -24.0, "BASS": -20.0, "PIANO": -20.0}
+        alone, _ = startup.balance_targets(tr, band)
+        for level in (-59.0, -50.0, -44.0, -39.0):
+            want, notes = startup.balance_targets(tr, {**band, "PASTOR": level})
+            for n in alone:
+                self.assertAlmostEqual(want[n], alone[n], delta=0.05, msg=f"{n} with the pastor's mic at {level}")
+            self.assertLessEqual(want.get("PASTOR", -3.0), -3.0)
+            self.assertTrue(any("PASTOR not heard" in n for n in notes), notes)
+
+    def test_a_steady_bass_does_not_drop_the_others(self):
+        """No drums and a bass with a low peak: the faders all move up with it, and nobody counts as idle for that."""
+        tr = [t for t in self.tracks() if t["name"] not in ("KICK", "TOM")]
+        loud = {"WL 2": -20.0, "WL 1": -20.0, "BGV": -21.0, "BASS": -20.0, "PIANO": -24.0}
+        for peak in (-9.0, -13.0, -16.0):
+            want, notes = startup.balance_targets(tr, loud, None, {"BASS": peak})
+            self.assertFalse(any("not heard" in n for n in notes), notes)
+            self.assertGreater(loud["PIANO"] + want["PIANO"], loud["WL 2"] + want["WL 2"] - 9.0)
+
+    def test_a_part_that_rests_counts_at_its_level_from_the_listen(self):
+        """The lead stops between songs while the balance is measured: its mic's bleed is not its level."""
+        tr = self.tracks()
+        band = {"WL 2": -20.0, "WL 1": -20.0, "BGV": -20.0, "KICK": -24.0, "BASS": -20.0, "PIANO": -20.0}
+        peaks = {"KICK": -10.0, "BASS": -9.0}
+        full, _ = startup.balance_targets(tr, band, None, peaks)
+        for bleed in (-55.0, -40.0, -33.0):
+            loud, pk = {**band, "WL 2": bleed}, dict(peaks)
+            self.assertEqual(startup.fill_rests(tr, loud, pk, band), ["WL 2"])
+            self.assertEqual(startup.balance_targets(tr, loud, None, pk)[0], full)
+        loud, pk = {**band, "KICK": -45.0}, {"KICK": -35.0, "BASS": -9.0}
+        startup.fill_rests(tr, loud, pk, band, peaks)
+        self.assertEqual(startup.balance_targets(tr, loud, None, pk)[0], full)   # the kick rests: as in the listen
+        loud, pk = {**band, "KICK": -45.0}, {"KICK": -35.0, "BASS": -9.0}
+        startup.fill_rests(tr, loud, pk, band)
+        self.assertNotIn("KICK", loud)                                   # its peak not known: no anchor
+        kit = tr + [{"name": "SNARE", "role": "snare", "volume": -6.0}]
+        a, b = {**band, "SNARE": -24.0}, {**band, "SNARE": -40.0}
+        startup.fill_rests(kit, b, dict(peaks), a)
+        self.assertEqual(startup.balance_targets(kit, a, None, peaks)[0], startup.balance_targets(kit, b, None, peaks)[0])
+
+    def test_the_master_is_not_turned_up_for_noise(self):
+        class Run:
+            def wait(self, s): return True
+            def check(self): pass
+
+        class Obs:
+            def mixer(self, kind, data=None):
+                if kind == "GetDesk":
+                    return {"desk": {"outs": [{"devices": [{"type": "limiter", "params": {"gain": 0.0}}]}]}, "live": False}
+                return {"outs": [{"short_lufs": -45.0, "peak_db": -30.0}]}
+        self.assertIsNone(startup.master_gain_to_aim(Obs(), Run(), -14.0, None))
+
+    def test_an_open_unused_backing_mic_moves_nobody(self):
+        tr = self.tracks()
+        band = {"WL 2": -20.0, "WL 1": -20.0, "KICK": -24.0, "BASS": -20.0, "PIANO": -20.0}
+        base, _ = startup.balance_targets(tr, band)
+        for level in (-50.0, -37.0, -32.0):
+            want, _ = startup.balance_targets(tr, {**band, "BGV": level}, None, None, {"BGV"})
+            self.assertEqual({n: v for n, v in want.items() if n != "BGV"}, {n: v for n, v in base.items() if n != "BGV"})
+
+    def test_the_speaker_is_not_the_lead_while_there_is_one(self):
+        tr = self.tracks() + [{"name": "PASTOR", "role": "speech", "volume": -3.0}]
+        self.assertEqual(startup.balance_targets(tr, {"PASTOR": -30.0, "PIANO": -20.0})[0], {})
+
+    def test_a_silent_kick_is_no_anchor(self):
+        """A ballad without drums: the kick's mic hears the room. The band is not set around it."""
+        tr = self.tracks()
+        band = {"WL 2": -20.0, "BGV": -20.0, "BASS": -20.0, "PIANO": -20.0}
+        peaks = {"KICK": -45.0, "BASS": -8.0}
+        want, _ = startup.balance_targets(tr, {**band, "KICK": -55.0}, None, peaks)
+        base, _ = startup.balance_targets(tr, band, None, peaks)
+        self.assertEqual({n: v for n, v in want.items() if n != "KICK"}, {n: v for n, v in base.items() if n != "KICK"})
+        self.assertGreater(want["WL 2"], -15.0)
+
     def test_no_lead_no_change(self):
         want, notes = startup.balance_targets(self.tracks(), {"KICK": -20.0})
         self.assertEqual(want, {})

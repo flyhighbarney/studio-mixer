@@ -88,6 +88,10 @@ the desk on them:
   it: range_hit, the operator is needed). It lets go when the average the normal rules would give is under -7 dB.
   Not a mistake when the operator raised the fader since the profile began (`touchGen` changed and the fader is
   higher than it was at the profile start): then `loudIntended` is set and the rule does not act.
+- An idle vocal mic (1.3.1): a voice mic heard kFaintUnderLeadDb (12 dB) or more under the lead's own level only picks
+  up the room (the pastor or the band in an open BGV mic). A speaker's own mic gets 20 dB while the lead doesn't sing and no instrument is louder than it:
+  someone who speaks softly after the worship is still lifted. It is never raised, never "a voice alone", and does not
+  count as another voice. A vocal mic that has been idle or silent for kIdleGiveBackS gives a gain over 0 back.
 - hands_off tracks (AUX, presentation): never any move; the gain is held at 0 and every rule skips them.
 - Not finite: a NaN or infinite place is ignored (the old one is kept), the
   gain is never non-finite, and a block with a non-finite sample is skipped
@@ -152,6 +156,7 @@ struct CopilotRule {
 	bool handsOff = false;  /* AUX, presentation: never given a gain (the track is not managed either) */
 	uint32_t touchGen = 0;  /* the operator's fader-move counter (Volume's controlGen) */
 	float dcaDb = 0.0f;     /* the track's DCA offset (it is part of what the peak meter shows) */
+	bool speech = false;  /* a speaker's mic (vocal is set too) */
 };
 
 /* What the core keeps per track between blocks (audio thread only). */
@@ -186,6 +191,9 @@ struct CopilotState {
 	double floorDb = -120.0;
 	bool playing = false;
 	double gapS = 0.0;   /* how long it has not been playing */
+	bool faint = false;  /* a vocal mic that only picks up the room (far under the lead) */
+	double faintS = 0.0; /* how long the level has said otherwise than `faint` */
+	double idleS = 0.0;  /* how long it has been faint or silent */
 	double aloneS = 0.0; /* how long a lone voice has been (or, through a gap, was) alone */
 	double gainDb = 0.0;
 	bool moving = false;
@@ -255,6 +263,7 @@ public:
 	static constexpr double kPlayingLufs = -50.0, kOverFloorDb = 10.0, kFloorRiseDbPerS = 1.0;
 	static constexpr double kQuietUnderSlowDb = 6.0, kFloorUnderSlowDb = 20.0;
 	static constexpr double kAloneHangS = 4.0;
+	static constexpr double kFaintUnderLeadDb = 12.0, kFaintSpeechDb = 20.0, kFaintOnS = 0.3, kFaintOffS = 0.8, kIdleGiveBackS = 15.0, kIdleSpeechS = 2.0, kIdleNoLeadS = 60.0;
 	static constexpr double kLeadOffUnderBaseDb = 10.0, kLeadOffBottomDb = -60.0;
 	static constexpr double kBendAccelDbS2 = 45.0; /* the sharpest turn a bend may make */
 	static constexpr double kFloorUnderPlaceDb = 6.0, kFloorLetGoDbPerS = 0.05;
@@ -388,8 +397,18 @@ public:
 					s.ownDb = toLufs(s.ownMs);
 				}
 			}
+			/* An open mic that only hears the room, against the lead's level before its fader (known from the last
+			   block): never the lead itself. The level must say so for a moment, both ways. */
+			const bool under = rules[i].vocal && !rules[i].lead && leadPreDb_ > kPlayingLufs &&
+					   s.momDb + s.faderBase < leadPreDb_ - (rules[i].speech && !leadSings_ && s.momDb + s.faderBase >= bandTopDb_ ? kFaintSpeechDb : kFaintUnderLeadDb);
+			s.faintS = s.playing && under != s.faint ? s.faintS + dt : 0.0; /* silence says nothing (a pause) */
+			if (s.faintS >= (under ? kFaintOnS : kFaintOffS)) {
+				s.faint = under;
+				s.faintS = 0.0;
+			}
+			s.idleS = s.faint || !s.playing ? s.idleS + dt : 0.0;
 			/* A voice that has just stopped (its fast level already 10 dB under its own) is not another voice. */
-			if (rules[i].vocal && !rules[i].handsOff && s.playing && (!s.slowValid || fast >= s.slowDb - 10.0))
+			if (!s.faint && rules[i].vocal && !rules[i].handsOff && s.playing && (!s.slowValid || fast >= s.slowDb - 10.0))
 				++vocalsOn;
 		}
 		/* Each track's fader base (taken once per start, again on a rebase order) and the one-shot orders. */
@@ -474,6 +493,15 @@ public:
 			leadPreSlow += ls.slowMs * g;
 			leadPreKnown = true;
 		}
+		leadSings_ = false;
+		for (size_t i = 0; i < n; ++i)
+			leadSings_ = leadSings_ || (rules[i].lead && states[i]->slowValid && states[i]->gapS < kAloneHangS);
+		/* The loudest instrument now: a speaker's mic under it may only be hearing the band. */
+		bandTopDb_ = -120.0;
+		for (size_t i = 0; i < n; ++i)
+			if (!rules[i].vocal && !rules[i].handsOff && states[i]->playing)
+				bandTopDb_ = std::max(bandTopDb_, states[i]->momDb + states[i]->faderBase);
+		leadPreDb_ = leadPreKnown ? toLufs(leadPreSlow) : -120.0;
 		leadHoldMs_ = std::max(leadPreFast, leadHoldMs_ * std::pow(10.0, -0.2 * dt));
 		if (!leadPreKnown)
 			leadHoldMs_ = 0.0;
@@ -509,9 +537,9 @@ public:
 				continue;
 			}
 			/* A lone voice: counted while it plays, kept through a gap (4 s at most), cleared by another voice. */
-			const bool vocalPlaying = r.vocal && s.playing && (!s.slowValid || fast >= s.slowDb - 10.0);
+			const bool vocalPlaying = r.vocal && !s.faint && s.playing && (!s.slowValid || fast >= s.slowDb - 10.0);
 			const bool othersPlaying = vocalsOn - (vocalPlaying ? 1 : 0) > 0;
-			if (!r.vocal || othersPlaying)
+			if (!r.vocal || othersPlaying || s.faint)
 				s.aloneS = 0.0;
 			else if (s.playing)
 				s.aloneS += dt;
@@ -688,13 +716,21 @@ public:
 				continue;
 			}
 			if (engineer) {
+				/* Idle for a while: a raised open mic is only noise, and a risk of feedback. A speaker's mic that hears
+				   the room goes back at once; a silent one waits longer without a lead, since it can't be lifted again. */
+				const double idleMax = s.faint ? (r.speech ? kIdleSpeechS : kIdleGiveBackS) : (leadKnown ? kIdleGiveBackS : kIdleNoLeadS);
+				if (r.vocal && !holdRiding && s.idleS >= idleMax && (s.fading ? s.fadeP1 : s.gainDb) > 0.01) {
+					aim(s, 0.0, 0.01, 0.0);
+					advance(s, r, dt, engineer);
+					continue;
+				}
 				if (!riding) {
 					/* No lead to go by (not heard, or off, or not warm yet): every gain holds. */
 					capHold();
 					advance(s, r, dt, engineer);
 					continue;
 				}
-				if (!s.playing || fast < s.slowDb - 10.0) {
+				if (!s.playing || s.faint || fast < s.slowDb - 10.0) {
 					/* Held, never pushed up (a track that has just gone quiet counts: it is not waited for
 					   to fall under the playing threshold): a fade still rising is stopped short. */
 					if (s.fading && s.fadeP1 > s.gainDb + 0.05)
@@ -726,7 +762,9 @@ public:
 				/* The assistant: only a voice alone is brought up; the set levels are held; everything else goes
 				   back to the fader. */
 				double aw = 0.0, thr = 0.01;
-				if (s.alone && s.playing) {
+				if (s.faint) {
+					/* Only the room in an open mic: back to the fader. */
+				} else if (s.alone && s.playing) {
 					aw = std::clamp(leadSlowDb - (s.slowDb + s.faderBase), 0.0, kMaxUpDb);
 					thr = kStartSongDb;
 					if (!(aw >= thr))
@@ -990,6 +1028,9 @@ private:
 	double rate_ = 48000.0, blockS_ = 1024.0 / 48000.0;
 	Bq shelf_, hp_;
 	double leadHoldMs_ = 0.0;
+	bool leadSings_ = false;    /* a lead has played in the last kAloneHangS */
+	double bandTopDb_ = -120.0; /* the loudest playing instrument at its base fader */
+	double leadPreDb_ = -120.0; /* the lead's slow level at its base fader */
 	CopilotProfile profileSeen_ = CopilotProfile::Engineer;
 	CopilotPhase phaseSeen_ = CopilotPhase::Song;
 	unsigned entryGen_ = 1;

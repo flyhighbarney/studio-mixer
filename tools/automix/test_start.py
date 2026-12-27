@@ -300,6 +300,19 @@ class StartSafety(_StartCase):
             if not expect_racks:
                 self.assertFalse([c for c in d.calls if c[0] == "AddDevice"])
 
+    def test_nobody_playing_or_no_lead_is_a_failed_line_and_leaves_the_desk_as_it_was(self):
+        """1.3.1: a set-up on silence said "Done" with nothing measured, and was never offered again."""
+        for quiet, words in ((set(ROLES), "nobody was heard"),
+                             ({n for n, r in ROLES.items() if r == "lead-vocal"}, "was not heard")):
+            d = make_desk()
+            d.signal.update({n: (lambda t: -120.0) for n in quiet})
+            before = [(s["name"], s.get("volume"), len(s["devices"])) for s in d.tracks]
+            code, out, err = self.start(d)
+            self.assertNotEqual(code, 0)
+            self.assertIn(words, out + err)
+            self.assertNotIn('"state": "done"', out)
+            self.assertEqual([(s["name"], s.get("volume"), len(s["devices"])) for s in d.tracks], before)
+
     def test_p3_the_lift_checks_live_before_every_fader_move(self):
         d = make_desk()
         steps = []

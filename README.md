@@ -11,14 +11,14 @@ Studio Mixer adds the **Sound Desk** to OBS: every input of your audio interface
 ## Install in three steps
 
 1. **Get OBS Studio** (free) from [obsproject.com](https://obsproject.com/download) or Steam, if you don't have it. Studio Mixer works with OBS 31.1 or newer and is tested on **OBS 32.2.2 and 33.0.3**.
-2. **Close OBS**, then download **`StudioMixer-Setup-1.3.0.exe`** from [Releases](https://github.com/flyhighbarney/studio-mixer/releases/latest) and run it. Windows asks for admin rights, because OBS plugins live in `C:\ProgramData\obs-studio\plugins`. If OBS isn't installed yet, the setup says so and offers the download page.
+2. **Close OBS**, then download **`StudioMixer-Setup-1.3.1.exe`** from [Releases](https://github.com/flyhighbarney/studio-mixer/releases/latest) and run it. Windows asks for admin rights, because OBS plugins live in `C:\ProgramData\obs-studio\plugins`. If OBS isn't installed yet, the setup says so and offers the download page.
 3. **Start OBS** and open **Tools → Studio Mixer (Sound Desk)**.
 
 That's all. Auto Mix's Python and its maths libraries come inside the setup, so there is nothing else to install.
 
 To remove it: Settings → Apps → Studio Mixer. Your presets stay in `%APPDATA%\obs-studio\plugin_config\studio-mixer\`.
 
-**Portable OBS, or prefer copying files?** Download `StudioMixer-1.3.0-windows-x64.zip` from the same release and follow `INSTALL.txt` inside.
+**Portable OBS, or prefer copying files?** Download `StudioMixer-1.3.1-windows-x64.zip` from the same release and follow `INSTALL.txt` inside.
 
 ## Your first two minutes
 
@@ -130,7 +130,7 @@ cmake --build --preset windows-x64 --config Release
 
 ### Tests
 
-- `tests\run-tests.ps1 -Setup <setup.exe> [-ObsDir <an OBS folder>]`, with OBS closed: copies OBS into a temporary folder, installs the plugin there with the real setup, and checks install, upgrade and uninstall, loading, clean closes and memory leaks, the audio path against exact levels, presets, bad files, Auto Mix, DCAs and a restart. Your own OBS and settings are never used. 1.3.0: 56 passed, 0 failed on OBS 33.0.3.
+- `tests\run-tests.ps1 -Setup <setup.exe> [-ObsDir <an OBS folder>]`, with OBS closed: copies OBS into a temporary folder, installs the plugin there with the real setup, and checks install, upgrade and uninstall, loading, clean closes and memory leaks, the audio path against exact levels, presets, bad files, Auto Mix, DCAs and a restart. Your own OBS and settings are never used. 1.3.1: 54 passed, 0 failed, 2 skipped on OBS 32.2.2 and on 33.0.3.
 - `bash tests/dsp/build.sh`, then `dsp-test.exe`: every effect offline.
 - `python tools/automix/test_*.py`: the Auto Mix tools against a simulated desk.
 

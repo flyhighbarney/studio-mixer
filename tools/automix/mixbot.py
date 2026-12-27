@@ -36,6 +36,8 @@ from dataclasses import dataclass, field
 import mixprofile as mp
 from mixprofile import VOCAL_ROLES, bus_of
 
+VOICE_ROLES = VOCAL_ROLES + ("speech",)  # what the desk's engine treats as a voice: the pastor's mic too
+
 LEAD_MARGIN_LU = 1.0        # a non-lead's place stays under -1 LU against the lead
 # The drum kit is set once and held, as an engineer sets a kit and leaves it (the start balances it, B7). Toms first
 # (rig 2026-11-27: each fill after silence read as a surge, 44 catches in 20 min, 12 dB swings at 16 dB/s); then the
@@ -316,7 +318,7 @@ class MixBot:
             for t in sorted(tracks, key=lambda t: t.index):
                 managed = t.name in want
                 place = want[t.name] if managed else (0.0 if t.lead else (t.place if t.place is not None else 0.0))
-                po = PlaceOrder(t.name, t.index, managed, place, t.lead, t.role in VOCAL_ROLES, t.role, hands_off=t.hands_off)
+                po = PlaceOrder(t.name, t.index, managed, place, t.lead, t.role in VOICE_ROLES, t.role, hands_off=t.hands_off)
                 po.rebase = t.name in out.rebase
                 out.tracks.append(po)
             self._said_needs(out, hands)
@@ -437,7 +439,7 @@ class MixBot:
             n = t.name
             managed = n in want
             place = self.ordered[n] if managed else (0.0 if t.lead else (t.place if t.place is not None else 0.0))
-            po = PlaceOrder(n, t.index, managed, place, t.lead, t.role in VOCAL_ROLES, t.role, hands_off=t.hands_off)
+            po = PlaceOrder(n, t.index, managed, place, t.lead, t.role in VOICE_ROLES, t.role, hands_off=t.hands_off)
             if managed and n in delta:
                 po.delta, po.kind, po.fade_s = delta[n], kind[n], fade[n]
             po.rebase = n in out.rebase

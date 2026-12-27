@@ -100,6 +100,25 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(any(c[0] == "SetStrip" and "volume" in c[2] for c in obs.calls if len(c) == 3))
         self.assertTrue(any(c[0] == "AddDevice" for c in obs.calls))  # the master still gets its limiter
 
+    def test_without_the_lead_another_voice_stands_in_until_it_sings(self):
+        """1.3.1: a dead lead mic, or a service that opens with someone speaking, left the desk alone while the chip
+        said "holding the mix"."""
+        obs = EngineObs({"Lead": track("lead-vocal", level=-120.0), "Pastor": track("speech"), "Keys": track("piano")})
+        pilot = cp.CoPilot(obs, apply=True, interval=0.5, role="autopilot")
+        run(pilot, 4)
+        self.assertFalse(obs.engine_on)
+        self.assertIn("waiting for the lead vocal", pilot.chip[0])
+        run(pilot, int(cp.LEAD_WAIT_S / 0.5) + 2)
+        self.assertTrue(obs.engine_on)
+        rules = {r["index"]: r for r in obs.copilot[-1]["tracks"]}
+        self.assertTrue(rules[1]["lead"] and rules[1]["vocal"])
+        obs.tracks["Lead"].update(short=-20.0, momentary=-20.0)
+        run(pilot, 3)
+        rules = {r["index"]: r for r in obs.copilot[-1]["tracks"]}
+        self.assertTrue(rules[0]["lead"] and not rules[1]["lead"])
+        self.assertTrue(rules[1]["vocal"])                          # the pastor is a voice, not an instrument
+        self.assertIn("holding the mix", pilot.chip[0])
+
     def test_new_rules_when_the_lead_changes(self):
         obs = EngineObs({"Lead": track("lead-vocal"), "BGV": track("bgv")})
         pilot = cp.CoPilot(obs, apply=True, interval=0.5)

@@ -139,6 +139,7 @@ struct StripState {
 	   audio thread reports back, and its state (audio thread only). Its
 	   automatic gain is added to the fader, which stays the operator's. */
 	std::atomic<bool> copilotManaged{false}, copilotLead{false}, copilotVocal{false};
+	std::atomic<bool> copilotSpeech{false}; /* the Speech label: a mic for one person speaking */
 	std::atomic<float> copilotPlace{0.0f};
 	std::atomic<float> autoDb{0.0f};
 	std::atomic<bool> copilotPlaying{false};

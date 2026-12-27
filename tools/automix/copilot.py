@@ -75,6 +75,7 @@ MAX_FAILED_PASSES = 3   # a pass that raises is a failed line and the runner kee
 SLEW_DB_PER_S = 1.5
 TOUCH_DB = 0.6        # a fader this far from what Auto set was moved by hand
 SOLO_S = 2.0          # alone this long: a speaker (or a solo)
+LEAD_WAIT_S = 20.0    # voices heard this long without the labelled lead: the loudest stands in
 LEAD_HOLD_S = 4.0     # an automatic lead change must hold this long
 FLOOR_S = 30.0        # how far back a mic's own floor (its quiet 20 %) looks
 # Levels are followed slowly (2026-11-26): the last 3 s rode every phrase, the faders hunted 3-7 dB and the
@@ -230,6 +231,8 @@ class CoPilot:
         self.role = role
         self.tracks: dict[str, Track] = {}
         self.auto_leads: list[str] = []
+        self.lead_heard, self.lead_waited, self.waiting = False, 0.0, False
+        self.stand_in: str | None = None
         self.lead_candidate: tuple[list[str], float] | None = None
         self.seconds_said: list[str] = []   # the second leads last named in the log
         self.ref: float | None = None
@@ -378,6 +381,24 @@ class CoPilot:
             self.built = data.get("places", {})
             log.append(f"holding Autopilot Build's mix ({data.get('made', '?')}, {len(self.built)} tracks)")
 
+    def lead_or_stand_in(self, chosen: list[str], info: list, log: list[str]) -> list[str]:
+        """The labelled lead. Until it is first heard (its mic is off, or the service opens with someone speaking), the
+        loudest other voice stands in after LEAD_WAIT_S of being heard, so the desk isn't left alone."""
+        if self.lead_heard or any(on for _, s, _, _, on in info if s["name"] in chosen):
+            if self.stand_in:
+                log.append("the lead sings: back to " + ", ".join(chosen))
+            self.lead_heard, self.stand_in = True, None
+            return chosen
+        if self.stand_in and not any(s["name"] == self.stand_in for _, s, _, _, _ in info):
+            self.stand_in, self.lead_waited = None, 0.0   # renamed or removed
+        voices = {s["name"]: short for _, s, _, short, on in info if on and s.get("role") in mixbot.VOICE_ROLES}
+        if voices and not self.stand_in:
+            self.lead_waited += self.interval
+            if self.lead_waited >= LEAD_WAIT_S:
+                self.stand_in = max(voices, key=voices.get)
+                log.append(f"the lead has not been heard: {self.stand_in} is the reference until it is")
+        return [self.stand_in] if self.stand_in else chosen
+
     def follow_offsets(self, log: list[str]) -> None:
         """Sounds' "Buried" / "Too loud" offsets (singers.place_offsets), read again whenever the file changes."""
         f = self.offsets_file or singers.place_offsets_path()
@@ -475,9 +496,10 @@ class CoPilot:
             log.append(f"second lead: {', '.join(seconds)}, centred just under "
                        f"{', '.join(chosen) if chosen else 'the lead'}")
         if chosen:
-            leads = chosen
+            leads = self.lead_or_stand_in(chosen, info, log)
         else:
-            singing = {s["name"]: short for _, s, _, short, on in info if on and s.get("role") in VOCAL_ROLES}
+            sung = VOCAL_ROLES if any(s.get("role") in VOCAL_ROLES for _, s, _, _, _ in info) else mixbot.VOICE_ROLES
+            singing = {s["name"]: short for _, s, _, short, on in info if on and s.get("role") in sung}
             if singing:
                 top = max(singing.values())
                 cand = sorted(n for n, v in singing.items() if v >= top - 1.5)
@@ -505,6 +527,7 @@ class CoPilot:
         lead_rows = [(short, fin(s.get("volume", 0.0), 0.0)) for _, s, _, short, on in info if s["name"] in leads and on]
         if lead_rows:
             self.ref = energy_sum([sh + vol for sh, vol in lead_rows])
+        self.waiting = self.ref is None
         if self.ref is None:
             return log + ["waiting for the lead to sing"]
 
@@ -674,7 +697,7 @@ class CoPilot:
                 log.append(line)
         else:
             orders = mixbot.Orders([mixbot.PlaceOrder(t.name, t.index, t.place is not None and not t.lead and not t.hands_off,
-                                                      (place.get(t.name) or 0.0), t.lead, t.role in VOCAL_ROLES, t.role,
+                                                      (place.get(t.name) or 0.0), t.lead, t.role in mixbot.VOICE_ROLES, t.role,
                                                       hands_off=t.hands_off)
                                     for t in tin])
             # O10: AUX and presentation audio at 0 dB are never moved; one that is not at 0 dB is yours to set.
@@ -800,7 +823,11 @@ class CoPilot:
 
     def idle_chip(self) -> str:
         if self.role == "assist":
+            if self.waiting:
+                return "Copilot: waiting for the lead vocal"
             return "Copilot: holding your levels" if self.apply else "Copilot: suggest only"
+        if self.waiting:
+            return "Autopilot: waiting for the lead vocal"
         return "Autopilot: holding the mix" if self.apply else "Autopilot: suggest only"
 
     # ------------------------------------------------------------ commands from the desk (stdin)

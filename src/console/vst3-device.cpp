@@ -836,7 +836,12 @@ void Vst3Device::loadExtra(const std::string &json)
 	const QByteArray controller = QByteArray::fromBase64(obs_data_get_string(data, "controller"));
 	obs_data_release(data);
 	QString error;
-	if (choice.path.isEmpty() || !open(choice, &component, &controller, error)) {
+	/* A desk or preset from elsewhere never loads code over the network. */
+	const QString path = QDir::fromNativeSeparators(choice.path);
+	const bool remote = path.startsWith(QLatin1String("//")) || path.startsWith(QLatin1String("/??/"));
+	if (remote)
+		error = QStringLiteral("a plug-in on a network path isn't loaded");
+	if (remote || choice.path.isEmpty() || !open(choice, &component, &controller, error)) {
 		Host &h = *host_;
 		h.missing = json;
 		h.missingName = choice.name;

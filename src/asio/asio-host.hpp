@@ -54,6 +54,11 @@ public:
 	   when the driver can run at it. False with a reason when it can't. */
 	bool open(const QString &driver, QString *error = nullptr);
 	void close();
+	/* `driver` couldn't be opened (the console is off, or another program has
+	   it): try again every few seconds until it opens, another is picked or
+	   the interface is closed. */
+	void keepTrying(const QString &driver);
+	bool retrying() const { return !retryDriver_.isEmpty(); }
 	bool isOpen() const { return running_.load(); }
 	QString driver() const { return driver_; }
 	QString lastError() const { return error_; }
@@ -128,6 +133,13 @@ private:
 	   interface closed. */
 	QString retryDriver_;
 	QTimer *retry_ = nullptr;
+	/* A driver that stops calling back without asking for a reset (a console
+	   unplugged or switched off with some drivers): opened again. */
+	void checkStalled();
+	QTimer *watch_ = nullptr;
+	uint64_t watchSeen_ = 0;
+	int watchStill_ = 0; /* seconds with no buffer */
+	int watchLimit_ = 3; /* longer after each try that brought no sound */
 	/* The driver the last failure was logged for (a retry logs a new reason only). */
 	QString driverTried_;
 
@@ -135,7 +147,7 @@ private:
 	std::vector<std::vector<float>> in_;
 	/* For the log when the interface closes: buffers run and each input's
 	   loudest sample (driver thread; read after stop()). */
-	uint64_t buffersRun_ = 0;
+	std::atomic<uint64_t> buffersRun_{0};
 	std::vector<float> inPeak_;
 	std::vector<float> listenScratch_[2];
 

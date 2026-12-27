@@ -406,7 +406,7 @@ int test_copilot()
 		fails += check(hit, "range: range_hit is raised when the place can't be reached", hit);
 		end = settleAt(-18.0, -6.0, false, lo, hi, hit); /* needs -8: the surge guard pulls it first */
 		fails += check(end >= -4.0 - 1e-6 && end < -2.0 && hit, "range: a non-vocal is held to -4 dB at most, with range_hit (dB)", end);
-		end = settleAt(-41.0, -6.0, true, lo, hi, hit); /* needs +15 */
+		end = settleAt(-31.5, 0.0, true, lo, hi, hit); /* a quiet singer, needs +11.5 */
 		fails += check(hi <= 10.0 + 1e-6 && std::abs(end - 10.0) < 0.05, "range: a vocal stops at +10 dB (dB)", end);
 		end = settleAt(-12.0, -6.0, true, lo, hi, hit); /* needs -14 */
 		fails += check(end >= -10.0 - 1e-6 && end < -7.0 && hit, "range: a vocal is held to -10 dB at most, with range_hit (dB)", end);
@@ -947,6 +947,76 @@ int test_copilot()
 		d.run(0.2);
 		fails += check(!d.states[1].alone, "lone voice: another voice ends it at once", 0);
 	}
+
+	/* 1.3.1: an open vocal mic that only hears the room is never raised, and a lone speaker's lift is given back. */
+	{
+		Desk d(3);
+		d.rules[0] = {true, true, true, 0.0f};
+		d.rules[1] = {true, false, true, -6.0f};
+		d.rules[2] = {true, false, true, 0.0f}; /* the pastor's own mic */
+		d.levels = {-20.0, -26.0, -200.0};
+		d.run(60.0);
+		d.levels = {-200.0, -40.0, -24.0}; /* the sermon: 16 dB lower in the backing vocal's mic */
+		double hi = -100.0;
+		for (int k = 0; k < 90; ++k) {
+			d.run(1.0);
+			hi = std::max(hi, d.states[1].gainDb);
+		}
+		fails += check(hi < 0.5, "idle mic: the pastor in an open BGV mic is not raised (dB)", hi);
+		fails += check(d.states[2].alone && d.states[2].gainDb > 2.0, "idle mic: the pastor is still the voice alone (dB)", d.states[2].gainDb);
+		d.levels[2] = -200.0; /* nobody speaks, the BGV mic hears the band */
+		d.levels[1] = -38.0;
+		d.run(40.0);
+		fails += check(!d.states[1].alone && d.states[1].gainDb < 0.5, "idle mic: the band in an open BGV mic is not raised (dB)", d.states[1].gainDb);
+		fails += check(std::abs(d.states[2].gainDb) < 0.05, "idle mic: a silent mic gives its lift back (dB)", d.states[2].gainDb);
+		d.levels = {-20.0, -30.0, -200.0}; /* the song again: a soft backing vocal is still brought to its place */
+		d.run(60.0);
+		fails += check(d.states[1].gainDb > 2.0, "idle mic: a soft singer is still raised (dB)", d.states[1].gainDb);
+	}
+
+	{ /* ...but a pastor who speaks softly after the worship is lifted (and their open mic isn't, during it). */
+		Desk d(2);
+		d.rules[0] = {true, true, true, 0.0f};
+		d.rules[1] = {true, false, true, 0.0f};
+		d.rules[1].speech = true;
+		d.levels = {-20.0, -35.0};
+		d.run(60.0);
+		fails += check(d.states[1].gainDb < 0.5, "soft speaker: the open mic isn't raised during the song (dB)", d.states[1].gainDb);
+		d.levels = {-200.0, -34.0};
+		d.run(30.0);
+		fails += check(d.states[1].alone && d.states[1].gainDb > 6.0, "soft speaker: lifted after the song (dB)", d.states[1].gainDb);
+	}
+	{ /* The band in the pastor's open mic, between the verses: not raised. And a lift never stays on a dead mic. */
+		Desk d(3);
+		d.rules[0] = {true, true, true, 0.0f};
+		d.rules[1] = {true, false, true, 0.0f};
+		d.rules[1].speech = true;
+		d.rules[2] = {true, false, false, -6.0f};
+		d.levels = {-20.0, -36.0, -24.0};
+		d.run(60.0);
+		d.levels[0] = -200.0;
+		double hi = -100.0;
+		for (int k = 0; k < 40; ++k) {
+			d.run(1.0);
+			hi = std::max(hi, d.states[1].gainDb);
+		}
+		fails += check(hi < 0.5, "speech mic: the band in it isn't raised in an instrumental (dB)", hi);
+		d.levels = {-200.0, -34.0, -200.0};
+		d.run(30.0);
+		fails += check(d.states[1].gainDb > 6.0, "speech mic: the soft speaker is lifted (dB)", d.states[1].gainDb);
+		d.levels = {-20.0, -36.0, -24.0};
+		d.run(8.0);
+		fails += check(d.states[1].gainDb < 0.5, "speech mic: the lift is gone soon after the song starts (dB)", d.states[1].gainDb);
+		d.levels = {-200.0, -34.0, -200.0};
+		d.run(30.0);
+		d.rules[0].faderDb = -40.0f; /* the lead's fader goes down for the sermon */
+		d.levels[1] = -200.0;
+		d.run(20.0);
+		fails += check(d.states[1].gainDb > 6.0, "speech mic: a long pause keeps the lift (dB)", d.states[1].gainDb);
+		d.run(60.0);
+		fails += check(std::abs(d.states[1].gainDb) < 0.05, "speech mic: a dead mic gives it back with the lead's fader down (dB)", d.states[1].gainDb);
+	}
+
 
 	/* E8 (W7): a steady or compressed track keeps playing; bleed does not; the floor rises only slowly. */
 	{

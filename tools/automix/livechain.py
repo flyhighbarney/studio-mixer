@@ -146,19 +146,19 @@ def long_loudness(spectrum: tuple[list[float], list[float]] | None) -> float | N
     return 10 * math.log10(total) + GAIN_STAGE["long_offset_db"] if total > 0 else None
 
 
-def loud_loudness(momentary: list[float] | None) -> float | None:
+def loud_loudness(momentary: list[float] | None, least_s: float | None = None) -> float | None:
     """An input's loudness the way a live engineer gain stages: on the loud part
     of the song (the chorus at soundcheck), not its average. The power mean of
     the loudest quarter of the 400 ms readings taken while the part played
     (over -50 LUFS). A quiet intro, a verse or a rest between phrases does not
     pull it down, so a Gain is never made bigger by them (2026-11-27: the
     Easter intro gave the vocals 3-9 dB too much gain). None until the part
-    has played GAIN_STAGE["loud_least_s"] seconds."""
+    has played least_s (GAIN_STAGE["loud_least_s"]) seconds."""
     import math
     if not momentary:
         return None
-    on = sorted(m for m in momentary if m > -50.0)
-    if len(on) < GAIN_STAGE["loud_least_s"] * 4:  # 4 readings a second
+    on = sorted(m for m in momentary if m is not None and m > -50.0)
+    if len(on) < (GAIN_STAGE["loud_least_s"] if least_s is None else least_s) * 4:  # 4 readings a second
         return None
     top = on[int(len(on) * (1.0 - GAIN_STAGE["loud_share"])):]
     return 10 * math.log10(sum(10 ** (m / 10) for m in top) / len(top))

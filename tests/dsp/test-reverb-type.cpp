@@ -44,9 +44,11 @@ Sums sums(const std::vector<float> &a, const std::vector<float> &b)
 	return s;
 }
 
+/* The same but for rounding: another compiler or maths library moves these by about 1e-7 (fused multiply-add), a decay
+   0.1 % longer by 5e-4. */
 bool sameSums(const Sums &a, const Sums &b)
 {
-	auto close = [](double x, double y) { return std::abs(x - y) <= 1e-7 * (1.0 + std::abs(y)); };
+	auto close = [](double x, double y) { return std::abs(x - y) <= 1e-5 * (1.0 + std::abs(y)); };
 	return close(a.sum, b.sum) && close(a.power, b.power) && close(a.weighted, b.weighted);
 }
 

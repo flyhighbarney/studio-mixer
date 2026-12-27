@@ -38,6 +38,7 @@ import sys
 import time
 from typing import Callable
 
+import livechain
 import mixbot
 import mixprofile as mp
 import presets
@@ -50,6 +51,7 @@ FADER_MAX_DB = 3.0          # no fader goes above this in the start
 LOUDNESS_TOLERANCE_LU = 0.5
 SETTLE_S = 0.5              # after a lift step's fade, before the meter is read
 SILENCE_LUFS = -60.0        # a master reading at or under this (or not a number) is "no sound": the lift waits
+HEARD_LUFS, HEARD_READS = -55.0, 6   # a track was heard in the listen: this many readings (0.25 s each) over this level
 SOUND_WAIT_S = 60.0         # the lift gives up after this long without sound
 SAY_EVERY_S = 10.0          # "listening" is said at most this often
 
@@ -60,6 +62,12 @@ BALANCE_ANCHORS = ("kick", "cajon", "bass-guitar")   # step 4b keeps these at th
 BALANCE_PLAYING_LUFS = -60.0
 LIFT_LISTEN_S = 8.0         # step 5: the master's loud part is measured this long before the lift (its target)
 ANCHOR_PEAK_DB: float | None = -6.0   # rule H2: kick and bass together peak here (dBFS); None: the old fader lift
+# A part that plays reads near the zero level (-20 LUFS) after gain staging: under PLAYED_LUFS, or more than RAISE_MOST_DB
+# too quiet for its place, it isn't playing (the pastor's open mic while the band rehearses). It then keeps its fader and
+# moves nobody else's (rehearsal 2026-12-27: such a mic wanted +38 dB, so the whole band came down 32 dB).
+PLAYED_LUFS, RAISE_MOST_DB = -42.0, 12.0
+REST_UNDER_DB = 10.0
+STAGED_UNDER_DB = 2.0        # the 3 s reading of a loud part sits about this much under its 400 ms one
 HELD_RAISE_MOST_DB = 3.0    # step 4b raises a held part (mixbot.NOT_RIDDEN) at most this much; lowering is free
 # A part that only plays in bursts (toms), balanced against the kick: this much lower than the loudness places say. The
 # owner pulled the toms down by hand 11-14 dB (rig run 13) and again 11-13 dB once they were gain staged by their hits
@@ -68,6 +76,7 @@ BURST_UNDER_DB = 12.0
 
 
 MASTER_GAIN_RANGE_DB = (-6.0, 15.0)   # step 6: the master limiter's gain the start may set
+MASTER_HEARD_LUFS = -35.0              # a master under this is not the band
 MASTER_GAIN_STEP_DB = 1.0              # ... in steps this big, MASTER_GAIN_STEP_S apart (no jump on the stream)
 MASTER_GAIN_STEP_S = 0.5
 
@@ -83,7 +92,7 @@ def master_gain_to_aim(obs, run, aim: float, am) -> float | None:
     at = len(devs) - 1
     gain = float((devs[-1].get("params") or {}).get("gain", 0.0))
     loud = master_loud(obs, run, LIFT_LISTEN_S)
-    if loud is None:
+    if loud is None or loud < MASTER_HEARD_LUFS:      # the band has stopped: never turned up for its noise
         return None
     lo, hi = MASTER_GAIN_RANGE_DB
     target = max(lo, min(hi, gain + (aim - loud)))
@@ -155,13 +164,38 @@ def listen_levels(obs, run, desk: dict, seconds: float, sleep: Callable, clock: 
     return out
 
 
+def fill_rests(tracks: list[dict], loud: dict[str, float], peaks: dict[str, float], staged: dict[str, float],
+               staged_peaks: dict[str, float] | None = None) -> list[str]:
+    """A part that rests while the balance is measured (the lead between songs) reads as its mic's bleed. One that reads
+    REST_UNDER_DB under the level its Gain was set for (`staged`, from the listen before) counts at that level (and peak)
+    instead; toms (short fills) and an anchor whose peak isn't known are left out. Changes loud and peaks; returns the
+    parts' names."""
+    rested = []
+    for s in tracks:
+        n = s["name"]
+        if n not in staged or loud.get(n, -120.0) >= staged[n] - REST_UNDER_DB:
+            continue
+        rested.append(n)
+        peaks.pop(n, None)
+        loud.pop(n, None)
+        peak = (staged_peaks or {}).get(n)
+        if s.get("role") == "tom" or (s.get("role") in BALANCE_ANCHORS and peak is None):
+            continue
+        loud[n] = staged[n]
+        if peak is not None:
+            peaks[n] = peak
+    return rested
+
+
 def balance_targets(tracks: list[dict], loud: dict[str, float], learned: dict | None = None,
-                    peaks: dict[str, float] | None = None) -> tuple[dict[str, float], list[str]]:
+                    peaks: dict[str, float] | None = None, room: frozenset | set = frozenset()) -> tuple[dict[str, float], list[str]]:
     """Step 4b's faders: {name: dB} so that every measured part sits at its place against the lead (the same places the
     runner sends: mixprofile.track_levels with a second lead as SECOND_LEAD, a learned mix's level_lu first), around the
     anchors (BALANCE_ANCHORS) kept where they are. Toms (never ridden) and hands-off tracks are left alone. If a fader
-    would pass FADER_MAX_DB, every fader (the anchors too) comes down by the excess, so the balance holds. Pure."""
+    would pass FADER_MAX_DB, every fader (the anchors too) comes down by the excess, so the balance holds. `room`: open
+    mics that may only have heard the room: they keep their fader and never move the others. Pure."""
     notes: list[str] = []
+    loud = {n: v for n, v in loud.items() if v > PLAYED_LUFS}
     role_of = {}
     for s in tracks:
         r = s.get("role", "")
@@ -169,7 +203,8 @@ def balance_targets(tracks: list[dict], loud: dict[str, float], learned: dict | 
             continue
         role_of[s["name"]] = mp.SECOND_LEAD if s.get("second_lead") else r
     leads = [n for n, r in role_of.items() if r in ("lead-vocal", "speech")]
-    if not leads or not any(n in loud for n in leads):
+    singers = [n for n in leads if role_of[n] == "lead-vocal"]
+    if not leads or not any(n in loud for n in singers or leads):
         return {}, ["balance: the lead did not sing while measuring; the faders stay as they are"]
     place = mp.track_levels(role_of, leads)
     for n, r in role_of.items():
@@ -195,20 +230,27 @@ def balance_targets(tracks: list[dict], loud: dict[str, float], learned: dict | 
     if anchors:
         ref = sum(level[a] - place[a] for a in anchors) / len(anchors)
     else:
-        sung = [n for n in leads if n in level]
+        sung = [n for n in singers or leads if n in level]
         ref = 10 * math.log10(sum(10 ** (level[n] / 10) for n in sung))
     want: dict[str, float] = {}
+    idle = [n for n, r in role_of.items() if n in place and n not in loud and n in fader and r not in mixbot.NOT_RIDDEN]
     for n, r in role_of.items():
         if n not in place or n in anchors:
             continue
         if n in loud:
             want[n] = place[n] + ref - loud[n]
-            if r in mixbot.NOT_RIDDEN and want[n] > fader_now[n] + HELD_RAISE_MOST_DB:
+            was = fader_now[n] + anchor_move      # where its fader goes with the kick and bass
+            if r in mixbot.NOT_RIDDEN and want[n] > was + HELD_RAISE_MOST_DB:
                 # A held part (the kit) that read quiet while measuring (rig run 10: the snare in a soft passage read
                 # 9 dB low) is never pushed far up: nothing would bring it back down when the band comes in.
-                notes.append(f"balance: {n} held to +{HELD_RAISE_MOST_DB:g} dB (it read {want[n] - fader_now[n]:+.1f} dB low "
+                notes.append(f"balance: {n} held to +{HELD_RAISE_MOST_DB:g} dB (it read {want[n] - was:+.1f} dB low "
                              f"while measuring; a held part is never pushed far up)")
-                want[n] = fader_now[n] + HELD_RAISE_MOST_DB
+                want[n] = was + HELD_RAISE_MOST_DB
+            elif n in singers:
+                want[n] = min(want[n], was + RAISE_MOST_DB)
+            elif want[n] > was + RAISE_MOST_DB or n in room:
+                del want[n]
+                idle.append(n)
         elif r in mixbot.NOT_RIDDEN and anchors:
             # A part that only plays in bursts (toms) and was silent while measuring: balanced once against the kick
             # (both gain staged to the same zero level), never ridden afterwards (rig run 9: lifted to +3 dB unbalanced).
@@ -226,6 +268,11 @@ def balance_targets(tracks: list[dict], loud: dict[str, float], learned: dict | 
             want[a] = fader[a] - shift
         notes.append(f"balance: every fader {shift:.1f} dB lower so none passes +{FADER_MAX_DB:g} dB (the balance holds"
                      + (f"; the kick and bass peak at {ANCHOR_PEAK_DB - shift:.1f} dBFS)" if anchor_move else ")"))
+    # Not heard: beside the others, it moves by what they all moved.
+    all_moved = anchor_move - (top - FADER_MAX_DB if top > FADER_MAX_DB else 0.0)
+    want.update({n: min(fader_now[n], fader_now[n] + all_moved) for n in idle if all_moved < 0})
+    if idle:
+        notes.append("balance: " + ", ".join(sorted(idle)) + " not heard: not balanced")
     want = {n: round(max(lo, min(FADER_MAX_DB, v)), 2) for n, v in want.items()}
     moved = sorted(((n, want[n] - fader_now[n]) for n in want if abs(want[n] - fader_now[n]) >= 0.5), key=lambda x: -abs(x[1]))
     if moved:
@@ -372,6 +419,20 @@ def listen_input(obs, run, seconds: float, sleep: Callable, clock: Callable) -> 
     return analysis
 
 
+def not_heard(desk: dict, analysis: dict) -> str | None:
+    """Why the listen is no use for a set-up (None: it is): nobody played, or the labelled lead never sang. Setting up on
+    silence would report "Done" with nothing measured, and the desk would never offer the set-up again."""
+    heard = {tid: sum(isinstance(v, (int, float)) and v > HEARD_LUFS for v in h) >= HEARD_READS
+             for tid, h in (analysis.get("momentary_history") or {}).items()}
+    labelled = [s for s in desk.get("tracks", []) if s.get("role") and not presets.hands_off(s["role"])]
+    if labelled and not any(heard.get(s.get("id")) for s in labelled):
+        return "nobody was heard: play and sing, then press Autopilot again"
+    leads = [s for s in labelled if s["role"] == "lead-vocal" and not s.get("second_lead")]
+    if leads and not any(heard.get(s.get("id")) for s in leads):
+        return f"{leads[0]['name']} (the lead vocal) was not heard: sing with the band, then press Autopilot again"
+    return None
+
+
 def start(obs, args, rules: dict, targets_file: dict | None, am, *, sleep: Callable = time.sleep,
           clock: Callable = time.monotonic) -> int:
     """The G7 start-up order. `am` is the automix module (apply_chains, plan_chains, level_match, master_chain)."""
@@ -477,6 +538,9 @@ def _start_steps(obs, run, args, rules, targets_file, targets, am, desk, levels,
     # 3. Listen on the input.
     run.progress(f"Start: listening to the band ({args.learn:.0f} s)", 0.25, "listening")
     analysis = listen_input(obs, run, float(args.learn), sleep, clock)
+    missing = not_heard(desk, analysis)
+    if missing:
+        raise runs.RunError(missing)
     # 4. Gain stage every track to the zero level (rules G1, G3-G5, unchanged).
     run.progress("Start: gain staging", 0.55, "working")
     fresh = _guard(obs, run)
@@ -542,7 +606,22 @@ def _start_steps(obs, run, args, rules, targets_file, targets, am, desk, levels,
     desk_b = _guard(obs, run)
     peaks: dict[str, float] = {}
     loud = listen_levels(obs, run, desk_b, BALANCE_LISTEN_S, sleep, clock, peaks)
-    want, notes = balance_targets(desk_b["tracks"], loud, targets or {}, peaks)
+    room_ids = am.room_mics(desk, analysis)
+    room = {s["name"] for s in desk["tracks"] if s.get("id") in room_ids}
+    set_gain = {**gains, **{p.name: g for p, g in old_gain if any(d.get("type") == "utility" for d in by.get(p.name, {}).get("devices", []))}}
+    staged, staged_peaks = {}, {}
+    listen_peak = {t.get("id"): t.get("peak_db") for t in analysis.get("tracks", [])}
+    for s in desk["tracks"]:
+        heard = livechain.loud_loudness((analysis.get("momentary_history") or {}).get(s.get("id")), HEARD_READS / 4)
+        if heard is not None and s["name"] in set_gain and s["name"] not in room:
+            staged[s["name"]] = heard + set_gain[s["name"]] - STAGED_UNDER_DB
+            top = listen_peak.get(s.get("id"))
+            if isinstance(top, (int, float)) and math.isfinite(top) and top > -100:
+                staged_peaks[s["name"]] = top + set_gain[s["name"]]
+    rested = fill_rests(desk_b["tracks"], loud, peaks, staged, staged_peaks)
+    if rested:
+        print("  balance: " + ", ".join(rested) + " rested while measuring: the level from the listen counts")
+    want, notes = balance_targets(desk_b["tracks"], loud, targets or {}, peaks, room)
     peak_set = any(n.startswith("balance: kick and bass peak together") for n in notes)
     for n in notes:
         print(f"  {n}")
@@ -633,8 +712,10 @@ def _start_steps(obs, run, args, rules, targets_file, targets, am, desk, levels,
     run.progress("Start: the master takes the rest", 0.9, "working")
     am.master_chain(obs, obs.mixer("GetAnalysis"), targets_file, rules, run)
     parts = [f"{summary['racks']} starting sounds", f"levels up {lift:.1f} dB together"]
+    moved = master_gain_to_aim(obs, run, aim, am)
+    if not peak_set and moved is not None and abs(moved) >= 0.5:
+        parts.append(f"the master {moved:+.1f} dB to {aim:g} LUFS")
     if peak_set:
-        moved = master_gain_to_aim(obs, run, aim, am)
         parts = [f"{summary['racks']} starting sounds", "kick and bass set by their peaks (rule H2)",
                  (f"the master {moved:+.1f} dB to {aim:g} LUFS" if moved is not None else "the master as it was (no sound to judge)")]
     if unlabelled:

@@ -2603,6 +2603,7 @@ bool Console::render(uint32_t mixers, size_t channels, size_t rate)
 				rule.managed = st.copilotManaged.load(std::memory_order_relaxed);
 				rule.lead = st.copilotLead.load(std::memory_order_relaxed);
 				rule.vocal = st.copilotVocal.load(std::memory_order_relaxed);
+				rule.speech = st.copilotSpeech.load(std::memory_order_relaxed);
 				rule.placeLu = st.copilotPlace.load(std::memory_order_relaxed);
 				rule.fadeS = st.copilotFadeS.load(std::memory_order_relaxed);
 				rule.fadeGen = st.copilotFadeGen.load(std::memory_order_relaxed);

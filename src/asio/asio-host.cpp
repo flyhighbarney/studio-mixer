@@ -248,10 +248,43 @@ Host::Host()
 			retry_->stop();
 			retryDriver_.clear();
 		} else {
-			/* open() cleared it with the rest: still the one to come back to. */
-			retryDriver_ = name;
+			/* A driver can be slow to say no, on OBS's own thread: asked less and less often. */
+			retry_->setInterval((std::min)(retry_->interval() * 3 / 2, 10000));
 		}
 	});
+	watch_ = new QTimer(this);
+	watch_->setInterval(1000);
+	connect(watch_, &QTimer::timeout, this, [this]() { checkStalled(); });
+	watch_->start();
+}
+
+void Host::keepTrying(const QString &driver)
+{
+	retryDriver_ = driver;
+	retry_->start(3000);
+}
+
+void Host::checkStalled()
+{
+	if (!running_.load() || inControlPanel_) {
+		watchStill_ = 0;
+		return;
+	}
+	const uint64_t seen = buffersRun_.load();
+	if (seen != watchSeen_) {
+		watchSeen_ = seen;
+		watchStill_ = 0;
+		if (seen > 0)
+			watchLimit_ = 3;
+		return;
+	}
+	if (++watchStill_ < watchLimit_)
+		return;
+	obs_log(LOG_WARNING, "ASIO: %s has sent no sound for %d s; opening it again", driver_.toUtf8().constData(), watchStill_);
+	watchStill_ = 0;
+	watchSeen_ = 0;
+	watchLimit_ = (std::min)(watchLimit_ * 2, 30);
+	onReset();
 }
 
 QStringList Host::drivers()
@@ -461,7 +494,7 @@ void Host::closeQuietly(bool notify)
 			peaks << (inPeak_[c] > 0.0f ? QStringLiteral("%1").arg(20.0 * std::log10(inPeak_[c]), 0, 'f', 1)
 						    : QStringLiteral("-inf"));
 		obs_log(LOG_INFO, "ASIO: %s closed after %llu buffers; loudest input dBFS: %s", driver_.toUtf8().constData(),
-			static_cast<unsigned long long>(buffersRun_), peaks.join(QStringLiteral(", ")).toUtf8().constData());
+			static_cast<unsigned long long>(buffersRun_.load()), peaks.join(QStringLiteral(", ")).toUtf8().constData());
 	}
 	clearState();
 	if (was) {
@@ -487,11 +520,12 @@ void Host::onReset()
 	}
 	if (driver_.isEmpty())
 		return;
+	/* Usually the interface unplugged: it opens again once it's back. */
 	const QString name = driver_;
-	if (!open(name)) {
-		/* Usually the interface unplugged: it opens again once it's back. */
-		retryDriver_ = name;
-		retry_->start();
+	keepTrying(name);
+	if (open(name)) {
+		retry_->stop();
+		retryDriver_.clear();
 	}
 }
 
